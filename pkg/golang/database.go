@@ -1080,6 +1080,9 @@ func (b *Builder) printCountData(dst *build.Writer, typ *ast.DataType, db *build
 	dst.Tab(1).Code("s := db.NewBuilder()\n")
 	dst.Tab(1).Code("s.T(\"SELECT COUNT(\")")
 
+	if "ActivityTurntableRecordDetailBy" == fName {
+		println("ActivityTurntableRecordDetailBy")
+	}
 	err := b.printCount(dst, count, wFields, "", "")
 	if err != nil {
 		return err
@@ -1117,11 +1120,9 @@ func (b *Builder) printCountData(dst *build.Writer, typ *ast.DataType, db *build
 	return nil
 }
 
-var countRex = regexp.MustCompile(`(\${\w+})`)
-
 func (b *Builder) printCount(buf *build.Writer, count *ast.BasicLit, fields []*build.DBField, array, tab string) error {
 	text := strings.Trim(count.Value, "\"")
-	match := countRex.FindAllStringSubmatchIndex(text, -1)
+	match := paramRex.FindAllStringSubmatchIndex(text, -1)
 	buf.Code(tab)
 	if nil != match {
 		var index = 0
@@ -1132,15 +1133,20 @@ func (b *Builder) printCount(buf *build.Writer, count *ast.BasicLit, fields []*b
 				buf.Code("\")")
 			}
 			t := text[item[0]:item[1]]
-			if 2 < len(t) && "${" == t[0:2] {
+			if t == "$" || (2 < len(t) && "${" == t[0:2]) {
 				field := b.findField(fields, t[2:len(t)-1])
 				if nil == field {
-
 					return build.NewError(count.Pos()+1, "Not find field: "+text)
 				}
 				buf.Code(".T(").Code("g.Get").Code(build.StringToHumpName(field.Field.Name.Name)).Code("())")
-
+			} else if t == "?" || (2 < len(t) && "?{" == t[0:2]) {
+				field := b.findField(fields, t[2:len(t)-1])
+				if nil == field {
+					return build.NewError(count.Pos()+1, "Not find field: "+text)
+				}
+				buf.Code(".V(").Code("g.").Code(build.StringToHumpName(field.Field.Name.Name)).Code(")")
 			}
+
 			index = item[1]
 		}
 		if index < len(text) {

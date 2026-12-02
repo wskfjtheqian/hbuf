@@ -1080,9 +1080,6 @@ func (b *Builder) printCountData(dst *build.Writer, typ *ast.DataType, db *build
 	dst.Tab(1).Code("s := db.NewBuilder()\n")
 	dst.Tab(1).Code("s.T(\"SELECT COUNT(\")")
 
-	if "ActivityTurntableRecordDetailBy" == fName {
-		println("ActivityTurntableRecordDetailBy")
-	}
 	err := b.printCount(dst, count, wFields, "", "")
 	if err != nil {
 		return err

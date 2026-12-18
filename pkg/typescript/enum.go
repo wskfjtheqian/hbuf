@@ -29,6 +29,7 @@ func (b *Builder) printEnum(dst *build.Writer, typ *ast.EnumType) {
 	dst.Tab(2).Code("this.type = type || 'info'\n")
 	dst.Tab(2).Code("this.cssClass = cssClass || ''\n")
 	dst.Tab(2).Code("this.tag = tag\n")
+	dst.Tab(2).Code("Object.freeze(this)\n")
 	dst.Tab(1).Code("}\n")
 
 	dst.Tab(1).Code("public static valueOf(value: number): " + enumName + " {\n")

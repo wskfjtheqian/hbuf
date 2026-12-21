@@ -8,6 +8,7 @@ import (
 type UiEnum struct {
 	Typ   string
 	Class []string
+	Tag   []string
 }
 
 func GetUiEnum(tags []*ast.Tag) *UiEnum {
@@ -24,6 +25,10 @@ func GetUiEnum(tags []*ast.Tag) *UiEnum {
 				}
 			} else if "type" == item.Name.Name {
 				f.Typ = item.Values[0].Value[1 : len(item.Values[0].Value)-1]
+			} else if "tag" == item.Name.Name {
+				for _, value := range item.Values {
+					f.Tag = append(f.Tag, value.Value[1:len(value.Value)-1])
+				}
 			}
 		}
 	}

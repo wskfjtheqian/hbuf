@@ -21,12 +21,15 @@ func (b *Builder) printEnum(dst *build.Writer, typ *ast.EnumType) {
 	dst.Tab(1).Code("public readonly name: string\n\n")
 	dst.Tab(1).Code("public readonly type: string\n\n")
 	dst.Tab(1).Code("public readonly cssClass: string\n\n")
+	dst.Tab(1).Code("public readonly tag?: Set<string>\n\n")
 
-	dst.Tab(1).Code("private constructor(value: number, name: string, type?: string, cssClass?: string) {\n")
+	dst.Tab(1).Code("private constructor(value: number, name: string, type?: string, cssClass?: string, tag?: Set<string>) {\n")
 	dst.Tab(2).Code("this.value = value\n")
 	dst.Tab(2).Code("this.name = name\n")
 	dst.Tab(2).Code("this.type = type || 'info'\n")
 	dst.Tab(2).Code("this.cssClass = cssClass || ''\n")
+	dst.Tab(2).Code("this.tag = tag\n")
+	dst.Tab(2).Code("Object.freeze(this)\n")
 	dst.Tab(1).Code("}\n")
 
 	dst.Tab(1).Code("public static valueOf(value: number): " + enumName + " {\n")
@@ -67,6 +70,9 @@ func (b *Builder) printEnum(dst *build.Writer, typ *ast.EnumType) {
 			dst.Code(", \"").Code(strings.Join(uiEnum.Class, " ")).Code(" ").Code(item.Name.Name).Code("\"")
 		} else {
 			dst.Code(", \"").Code(item.Name.Name).Code("\"")
+		}
+		if nil != uiEnum && len(uiEnum.Tag) > 0 {
+			dst.Code(", new Set([\"").Code(strings.Join(uiEnum.Tag, "\", \"")).Code("\"])")
 		}
 		dst.Code(")\n\n")
 	}

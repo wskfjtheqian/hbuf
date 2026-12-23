@@ -154,6 +154,9 @@ func Build(file *ast.File, fSet *token.FileSet, param *build.Param) error {
 		}
 	}
 	if 0 < dst.export.GetCode().Len() {
+		if err := writeExportTypes(dir, dst.packages, param.GetOutMap()); err != nil {
+			return err
+		}
 		err = b.writerFile(dst.export, dst.export.Packages, filepath.Join(dir, name+".export.go"), 0)
 		if err != nil {
 			return err

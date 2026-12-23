@@ -7,40 +7,49 @@ import (
 	"strconv"
 )
 
+// exportField 让表头、列样式和行数据共用同一份字段顺序。
+type exportField struct {
+	*ast.Field
+	column build.ExportColumn
+}
+
 func (b *Builder) printExportCode(dst *build.Writer, data *ast.DataType) error {
 	export, err := build.GetExport(data.Tags)
 	if err != nil {
-		return err
+		return build.ErrorToFileError(err, b.fSet)
 	}
 	if export == nil {
 		return nil
 	}
 
-	maps := make(map[string][]*ast.Field)
-	lists := make([]*ast.Field, 0)
-	err = build.EnumField(data, func(field *ast.Field, data *ast.DataType) error {
-		export, err := build.GetExport(field.Tags)
-		if err != nil {
+	if export.Type != "" || export.Format != "" || len(export.Filter) != 0 {
+		return build.ErrorToFileError(build.NewError(data.Pos(), "export.type、format、filter 只能用于字段"), b.fSet)
+	}
+	maps := make(map[string][]exportField)
+	var lists []exportField
+	err = build.EnumField(data, func(field *ast.Field, _ *ast.DataType) error {
+		options, err := export.Field(field)
+		if err != nil || options == nil {
 			return err
 		}
-		if export == nil {
-			return nil
-		}
-		lists = append(lists, field)
-		for _, key := range export.Filter {
-			// GetExport 仅去掉引号，保留旧版 Go 字符串中的转义语义。
-			if decoded, err := strconv.Unquote(`"` + key + `"`); err == nil {
-				key = decoded
+		if build.IsDate(field.Type) {
+			options.Format, err = exportTimeFormat(options.Format, options.Type == "text")
+			if err != nil {
+				return build.NewError(field.Pos(), err.Error())
 			}
-			maps[key] = append(maps[key], field)
+		}
+		col := exportField{field, options.ExportColumn}
+		lists = append(lists, col)
+		for _, key := range options.Filter {
+			maps[key] = append(maps[key], col)
 		}
 		return nil
 	})
 	if err != nil {
-		return err
+		return build.ErrorToFileError(err, b.fSet)
 	}
 
-	if len(maps) == 0 && len(lists) == 0 {
+	if len(lists) == 0 {
 		return nil
 	}
 
@@ -48,12 +57,13 @@ func (b *Builder) printExportCode(dst *build.Writer, data *ast.DataType) error {
 	sort.Strings(keys)
 	name := build.StringToHumpName(data.Name.Name)
 	printExportHeaderCode(dst, name, keys, maps, lists)
+	printExportOptionsCode(dst, name, keys, maps, lists, export)
 	printExportDataCode(dst, name, keys, maps, lists)
 	return nil
 }
 
 // printExportHeaderCode 按过滤条件生成多语言表头方法。
-func printExportHeaderCode(dst *build.Writer, name string, keys []string, groups map[string][]*ast.Field, fields []*ast.Field) {
+func printExportHeaderCode(dst *build.Writer, name string, keys []string, groups map[string][]exportField, fields []exportField) {
 	dst.Code("// ExportHeader 返回指定语言的表头，缺少翻译时保留字段名。\n")
 	dst.Code("func (g ").Code(name).Code(") ExportHeader(key string, locale string) []string {\n")
 	dst.Tab(1).Code("switch key {\n")
@@ -68,7 +78,7 @@ func printExportHeaderCode(dst *build.Writer, name string, keys []string, groups
 }
 
 // printExportHeaders 按导出列顺序生成表头，仅替换有对应翻译的列。
-func printExportHeaders(dst *build.Writer, fields []*ast.Field) {
+func printExportHeaders(dst *build.Writer, fields []exportField) {
 	labels := make(langLabels)
 	dst.Tab(2).Code("headers := []string{\n")
 	for _, field := range fields {
@@ -92,11 +102,11 @@ func printExportHeaders(dst *build.Writer, fields []*ast.Field) {
 }
 
 // printExportDataCode 生成带时区和语言参数的导出方法。
-func printExportDataCode(dst *build.Writer, name string, keys []string, groups map[string][]*ast.Field, fields []*ast.Field) {
+func printExportDataCode(dst *build.Writer, name string, keys []string, groups map[string][]exportField, fields []exportField) {
 	dst.Code("// ExportData 按指定语言导出枚举文案。\n")
 	dst.Code("func (g ").Code(name).Code(") ExportData(key string, zoneOffset int32, locale string) ([]any, error) {\n")
 	for _, field := range fields {
-		if build.GetBaseType(field.Type) == build.Date {
+		if build.IsDate(field.Type) {
 			dst.Import("github.com/wskfjtheqian/hbuf_golang/pkg/htime")
 			dst.Tab(1).Code("loc := htime.ZoneByOffset(zoneOffset)\n")
 			break
@@ -115,7 +125,7 @@ func printExportDataCode(dst *build.Writer, name string, keys []string, groups m
 }
 
 // printExportRow 按过滤后的字段顺序生成一行数据。
-func printExportRow(dst *build.Writer, fields []*ast.Field) {
+func printExportRow(dst *build.Writer, fields []exportField) {
 	dst.Tab(2).Code("list := make([]any, ").Code(strconv.Itoa(len(fields))).Code(")\n")
 	for i, field := range fields {
 		name := build.StringToHumpName(field.Name.Name)
@@ -126,8 +136,8 @@ func printExportRow(dst *build.Writer, fields []*ast.Field) {
 		if build.IsNil(field.Type) {
 			dst.Tab(tab).Code("if g.").Code(name).Code(" != nil {\n")
 			tab++
-		} else if composite {
-			// 每列独立声明 JSON 编码变量。
+		} else if composite || field.column.Type == "number" && build.IsDecimal(field.Type) {
+			// 每列独立声明 JSON 编码或金额转换变量。
 			dst.Tab(tab).Code("{\n")
 			tab++
 		}
@@ -146,8 +156,17 @@ func printExportRow(dst *build.Writer, fields []*ast.Field) {
 			dst.Tab(tab).Code(cell).Code("string(bytes)\n")
 		case build.IsEnum(field.Type):
 			dst.Tab(tab).Code(cell).Code(getter).Code(".ToLang(locale)\n")
-		case build.GetBaseType(field.Type) == build.Date:
-			dst.Tab(tab).Code(cell).Code(getter).Code(".In(loc)\n")
+		case build.IsDate(field.Type):
+			dst.Tab(tab).Code(cell).Code(getter).Code(".In(loc)")
+			if field.column.Type == "text" {
+				dst.Code(".Format(").Code(strconv.Quote(field.column.Format)).Code(")")
+			}
+			dst.LF()
+		case field.column.Type == "text" && build.GetBaseType(field.Type) != build.String:
+			dst.Import("fmt")
+			dst.Tab(tab).Code(cell).Code("fmt.Sprint(").Code(getter).Code(")\n")
+		case field.column.Type == "number" && build.IsDecimal(field.Type):
+			printExportDecimal(dst, tab, name, getter, cell)
 		default:
 			dst.Tab(tab).Code(cell).Code(getter).Code("\n")
 		}

@@ -3,6 +3,7 @@ package golang
 import (
 	"hbuf/pkg/ast"
 	"hbuf/pkg/build"
+	"strconv"
 	"strings"
 )
 
@@ -66,6 +67,8 @@ func printEnumCode(dst *build.Writer, typ *ast.EnumType) {
 	dst.Tab(1).Code("return " + build.StringToFirstLower(typ.Name.Name) + "Map[e]\n")
 	dst.Code("}\n\n")
 
+	printEnumLangCode(dst, typ, name)
+
 	dst.Code("var " + build.StringToFirstLower(typ.Name.Name) + "Values = map[string]" + name + "{\n")
 	for _, item := range typ.Items {
 		enumItem := build.StringToHumpName(item.Name.Name)
@@ -77,4 +80,35 @@ func printEnumCode(dst *build.Writer, typ *ast.EnumType) {
 	dst.Tab(1).Code("return " + build.StringToFirstLower(typ.Name.Name) + "Values\n")
 	dst.Code("}\n\n")
 
+}
+
+// printEnumLangCode 生成枚举文案，未指定语言时保持 ToName 的行为。
+func printEnumLangCode(dst *build.Writer, typ *ast.EnumType, name string) {
+	labels := make(langLabels)
+	for _, item := range typ.Items {
+		labels.add(item.Name.Name, item.Tags)
+	}
+
+	dst.Code("// ToLang 返回指定语言的枚举文案，缺少翻译时使用枚举名称。\n")
+	dst.Code("func (e ").Code(name).Code(") ToLang(locale string) string {\n")
+	if len(labels) > 0 {
+		dst.Tab(1).Code("switch locale {\n")
+		for _, locale := range labels.locales() {
+			dst.Tab(1).Code("case ").Code(strconv.Quote(locale)).Code(":\n")
+			dst.Tab(2).Code("switch e {\n")
+			for _, item := range typ.Items {
+				if text, ok := labels[locale][item.Name.Name]; ok {
+					dst.Tab(2).Code("case ").Code(name).Code(build.StringToHumpName(item.Name.Name)).Code(":\n")
+					dst.Tab(3).Code("return ").Code(strconv.Quote(text)).Code("\n")
+				}
+			}
+			dst.Tab(2).Code("}\n")
+		}
+		dst.Tab(1).Code("}\n")
+	}
+	dst.Tab(1).Code("if name := e.ToName(); name != \"\" || locale == \"\" {\n")
+	dst.Tab(2).Code("return name\n")
+	dst.Tab(1).Code("}\n")
+	dst.Tab(1).Code("return strconv.FormatInt(int64(e), 10)\n")
+	dst.Code("}\n\n")
 }

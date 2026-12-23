@@ -28,6 +28,10 @@ func (b *Builder) printExportCode(dst *build.Writer, data *ast.DataType) error {
 		}
 		lists = append(lists, field)
 		for _, key := range export.Filter {
+			// GetExport 仅去掉引号，保留旧版 Go 字符串中的转义语义。
+			if decoded, err := strconv.Unquote(`"` + key + `"`); err == nil {
+				key = decoded
+			}
 			maps[key] = append(maps[key], field)
 		}
 		return nil
@@ -40,55 +44,59 @@ func (b *Builder) printExportCode(dst *build.Writer, data *ast.DataType) error {
 		return nil
 	}
 
-	keys := make([]string, 0, len(maps))
-	for key := range maps {
-		keys = append(keys, key)
-	}
-
+	keys := build.GetMapKeys(maps)
 	sort.Strings(keys)
-
-	err = b.printExportHeaderCode(dst, data, keys, maps, lists)
-	if err != nil {
-		return err
-	}
-
-	err = b.printExportDataCode(dst, data, keys, maps, lists)
-	if err != nil {
-		return err
-	}
-
+	name := build.StringToHumpName(data.Name.Name)
+	printExportHeaderCode(dst, name, keys, maps, lists)
+	printExportDataCode(dst, name, keys, maps, lists)
 	return nil
 }
 
-func (b *Builder) printExportHeaderCode(dst *build.Writer, data *ast.DataType, keys []string, maps map[string][]*ast.Field, lists []*ast.Field) error {
-	dName := build.StringToHumpName(data.Name.Name)
-	dst.Code("func (g ").Code(dName).Code(") ExportHeader(key string) []string {\n")
+// printExportHeaderCode 按过滤条件生成多语言表头方法。
+func printExportHeaderCode(dst *build.Writer, name string, keys []string, groups map[string][]*ast.Field, fields []*ast.Field) {
+	dst.Code("// ExportHeader 返回指定语言的表头，缺少翻译时保留字段名。\n")
+	dst.Code("func (g ").Code(name).Code(") ExportHeader(key string, locale string) []string {\n")
 	dst.Tab(1).Code("switch key {\n")
 	for _, key := range keys {
-		dst.Tab(1).Code("case \"").Code(key).Code("\":\n")
-		dst.Tab(2).Code("return []string{\n")
-		for _, item := range maps[key] {
-			dst.Tab(3).Code("\"").Code(build.StringToHumpName(item.Name.Name)).Code("\",\n")
+		dst.Tab(1).Code("case ").Code(strconv.Quote(key)).Code(":\n")
+		printExportHeaders(dst, groups[key])
+	}
+	dst.Tab(1).Code("default:\n")
+	printExportHeaders(dst, fields)
+	dst.Tab(1).Code("}\n")
+	dst.Code("}\n\n")
+}
+
+// printExportHeaders 按导出列顺序生成表头，仅替换有对应翻译的列。
+func printExportHeaders(dst *build.Writer, fields []*ast.Field) {
+	labels := make(langLabels)
+	dst.Tab(2).Code("headers := []string{\n")
+	for _, field := range fields {
+		labels.add(field.Name.Name, field.Tags)
+		dst.Tab(3).Code(strconv.Quote(build.StringToHumpName(field.Name.Name))).Code(",\n")
+	}
+	dst.Tab(2).Code("}\n")
+	if len(labels) > 0 {
+		dst.Tab(2).Code("switch locale {\n")
+		for _, locale := range labels.locales() {
+			dst.Tab(2).Code("case ").Code(strconv.Quote(locale)).Code(":\n")
+			for i, field := range fields {
+				if text, ok := labels[locale][field.Name.Name]; ok {
+					dst.Tab(3).Code("headers[").Code(strconv.Itoa(i)).Code("] = ").Code(strconv.Quote(text)).Code("\n")
+				}
+			}
 		}
 		dst.Tab(2).Code("}\n")
 	}
-	dst.Tab(1).Code("default :\n")
-	dst.Tab(2).Code("return []string{\n")
-	for _, item := range lists {
-		dst.Tab(3).Code("\"").Code(build.StringToHumpName(item.Name.Name)).Code("\",\n")
-	}
-	dst.Tab(2).Code("}\n")
-	dst.Tab(1).Code("}\n")
-	dst.Code("}\n\n")
-	return nil
+	dst.Tab(2).Code("return headers\n")
 }
 
-func (b *Builder) printExportDataCode(dst *build.Writer, data *ast.DataType, keys []string, maps map[string][]*ast.Field, lists []*ast.Field) error {
-	dName := build.StringToHumpName(data.Name.Name)
-	dst.Code("func (g ").Code(dName).Code(") ExportData(key string, zoneOffset int32) ([]any, error){\n")
-
-	for _, item := range lists {
-		if build.GetBaseType(item.Type.Type()) == build.Date {
+// printExportDataCode 生成带时区和语言参数的导出方法。
+func printExportDataCode(dst *build.Writer, name string, keys []string, groups map[string][]*ast.Field, fields []*ast.Field) {
+	dst.Code("// ExportData 按指定语言导出枚举文案。\n")
+	dst.Code("func (g ").Code(name).Code(") ExportData(key string, zoneOffset int32, locale string) ([]any, error) {\n")
+	for _, field := range fields {
+		if build.GetBaseType(field.Type) == build.Date {
 			dst.Import("github.com/wskfjtheqian/hbuf_golang/pkg/htime")
 			dst.Tab(1).Code("loc := htime.ZoneByOffset(zoneOffset)\n")
 			break
@@ -97,56 +105,77 @@ func (b *Builder) printExportDataCode(dst *build.Writer, data *ast.DataType, key
 
 	dst.Tab(1).Code("switch key {\n")
 	for _, key := range keys {
-		dst.Tab(1).Code("case \"").Code(key).Code("\":\n")
-		dst.Tab(2).Code("list := make([]any, ").Code(strconv.Itoa(len(maps[key]))).Code(")\n")
-		for i, item := range maps[key] {
-			err := b.printExportDataItemCode(dst, i, item)
-			if err != nil {
-				return err
-			}
-		}
-		dst.Tab(2).Code("return list, nil\n")
+		dst.Tab(1).Code("case ").Code(strconv.Quote(key)).Code(":\n")
+		printExportRow(dst, groups[key])
 	}
-	dst.Tab(1).Code("default :\n")
-	dst.Tab(2).Code("list := make([]any, ").Code(strconv.Itoa(len(lists))).Code(")\n")
-	for i, item := range lists {
-		err := b.printExportDataItemCode(dst, i, item)
-		if err != nil {
-			return err
+	dst.Tab(1).Code("default:\n")
+	printExportRow(dst, fields)
+	dst.Tab(1).Code("}\n")
+	dst.Code("}\n\n")
+}
+
+// printExportRow 按过滤后的字段顺序生成一行数据。
+func printExportRow(dst *build.Writer, fields []*ast.Field) {
+	dst.Tab(2).Code("list := make([]any, ").Code(strconv.Itoa(len(fields))).Code(")\n")
+	for i, field := range fields {
+		name := build.StringToHumpName(field.Name.Name)
+		getter := "g.Get" + name + "()"
+		cell := "list[" + strconv.Itoa(i) + "] = "
+		composite := build.IsArray(field.Type) || build.IsMap(field.Type)
+		tab := 2
+		if build.IsNil(field.Type) {
+			dst.Tab(tab).Code("if g.").Code(name).Code(" != nil {\n")
+			tab++
+		} else if composite {
+			// 每列独立声明 JSON 编码变量。
+			dst.Tab(tab).Code("{\n")
+			tab++
+		}
+
+		switch {
+		case composite:
+			dst.Import("encoding/json/v2")
+			if array, ok := field.Type.(*ast.ArrayType); ok && build.IsEnum(array.VType) {
+				printExportEnumArray(dst, tab, getter, array.VType.Empty)
+				getter = "value"
+			}
+			dst.Tab(tab).Code("bytes, err := json.Marshal(").Code(getter).Code(")\n")
+			dst.Tab(tab).Code("if err != nil {\n")
+			dst.Tab(tab + 1).Code("return nil, err\n")
+			dst.Tab(tab).Code("}\n")
+			dst.Tab(tab).Code(cell).Code("string(bytes)\n")
+		case build.IsEnum(field.Type):
+			dst.Tab(tab).Code(cell).Code(getter).Code(".ToLang(locale)\n")
+		case build.GetBaseType(field.Type) == build.Date:
+			dst.Tab(tab).Code(cell).Code(getter).Code(".In(loc)\n")
+		default:
+			dst.Tab(tab).Code(cell).Code(getter).Code("\n")
+		}
+		if tab > 2 {
+			dst.Tab(2).Code("}\n")
 		}
 	}
 	dst.Tab(2).Code("return list, nil\n")
-	dst.Tab(1).Code("}\n")
-
-	dst.Code("}\n\n")
-	return nil
 }
 
-func (b *Builder) printExportDataItemCode(dst *build.Writer, i int, item *ast.Field) error {
-	name := build.StringToHumpName(item.Name.Name)
-	isNil := build.IsNil(item.Type)
-	tab := 2
-	if isNil {
-		dst.Tab(2).Code("if g.").Code(name).Code(" != nil {\n")
-		tab++
-	}
-
-	if build.IsArray(item.Type) || build.IsMap(item.Type) {
-		dst.Import("encoding/json/v2", "")
-		dst.Tab(tab).Code("bytes, err := json.Marshal(g.Get").Code(name).Code("())\n")
-		dst.Tab(tab).Code("if err!= nil {\n")
-		dst.Tab(tab + 1).Code("return nil, err\n")
-		dst.Tab(tab).Code("}\n")
-		dst.Tab(tab).Code("list[").Code(strconv.Itoa(i)).Code("] = string(bytes)\n")
-	} else if build.IsEnum(item.Type.Type()) {
-		dst.Tab(tab).Code("list[").Code(strconv.Itoa(i)).Code("] = g.Get").Code(name).Code("().ToName()\n")
-	} else if build.GetBaseType(item.Type.Type()) == build.Date {
-		dst.Tab(tab).Code("list[").Code(strconv.Itoa(i)).Code("] = g.Get").Code(name).Code("().In(loc)\n")
+// printExportEnumArray 指定语言时逐项翻译，保留空元素和原有 JSON 数组格式。
+func printExportEnumArray(dst *build.Writer, tab int, getter string, nullable bool) {
+	dst.Tab(tab).Code("items := ").Code(getter).Code("\n")
+	dst.Tab(tab).Code("var value any = items\n")
+	dst.Tab(tab).Code("if locale != \"\" {\n")
+	if nullable {
+		dst.Tab(tab + 1).Code("labels := make([]any, len(items))\n")
 	} else {
-		dst.Tab(tab).Code("list[").Code(strconv.Itoa(i)).Code("] = g.Get").Code(name).Code("()\n")
+		dst.Tab(tab + 1).Code("labels := make([]string, len(items))\n")
 	}
-	if isNil {
-		dst.Tab(2).Code("}\n")
+	dst.Tab(tab + 1).Code("for i, item := range items {\n")
+	if nullable {
+		dst.Tab(tab + 2).Code("if item == nil {\n")
+		dst.Tab(tab + 3).Code("continue\n")
+		dst.Tab(tab + 2).Code("}\n")
 	}
-	return nil
+	dst.Tab(tab + 2).Code("labels[i] = item.ToLang(locale)\n")
+	dst.Tab(tab + 1).Code("}\n")
+	dst.Tab(tab + 1).Code("value = labels\n")
+	dst.Tab(tab).Code("}\n")
 }

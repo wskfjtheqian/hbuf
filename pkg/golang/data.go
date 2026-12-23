@@ -34,7 +34,6 @@ func (b *Builder) printDataDescriptor(dst *build.Writer, typ *ast.DataType) erro
 	name := build.StringToFirstLower(typ.Name.Name)
 	dst.Import("github.com/wskfjtheqian/hbuf_golang/pkg/hbuf")
 	dst.Import("reflect")
-	dst.Import("unsafe")
 
 	dst.Code("var ").Code(name).Code("Descriptor = hbuf.NewSyncDescriptor(func() hbuf.Descriptor {\n")
 	dst.Tab(1).Code("var ").Code(name).Code(" ").Code(build.StringToHumpName(typ.Name.Name)).Code("\n")
@@ -108,6 +107,7 @@ func (b *Builder) printDescriptor(dst *build.Writer, expr ast.Expr, isNull bool,
 
 	offsetof := "0"
 	if structName != "" && fieldName != "" {
+		dst.Import("unsafe")
 		offsetof = "unsafe.Offsetof(" + structName + "." + fieldName + ")"
 	}
 	switch expr.(type) {

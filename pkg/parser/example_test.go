@@ -11,28 +11,33 @@ import (
 )
 
 func ExampleParseFile() {
-	fset := token.NewFileSet() // positions are relative to fset
-	src := []byte("" +
-		"package go=\"parser\" \n" +
-		"[dbName:key=\"ry\";key=\"ry\"]" +
-		"data NAME = 0 { \n" +
-		"}",
-	)
+	const src = `package go = "example"
+import "public.hbuf"
 
-	// Parse src but stop after processing the imports.
-	f, err := parser.ParseFile(fset, "", src, parser.AllErrors)
+// 用户信息
+[db:name="users"; get="self"]
+data User {
+    int64? id = 1
+}
+`
+	f, err := parser.ParseFile(token.NewFileSet(), "user.hbuf", src, parser.AllErrors|parser.ParseComments)
 	if err != nil {
 		fmt.Println(err)
 		return
 	}
 
-	for _, s := range f.Imports {
-		fmt.Println("import" + s.Path.Value)
+	fmt.Println("package go =", f.Packages["go"].Value.Value)
+	for _, imp := range f.Imports {
+		fmt.Println("import", imp.Path.Value)
 	}
-
-	for _, s := range f.Comments {
-		fmt.Println(s.Text())
+	for _, comment := range f.Comments {
+		fmt.Print(comment.Text())
 	}
+	fmt.Println(f.Scope.Lookup("User").Name)
 
-	// output:
+	// Output:
+	// package go = "example"
+	// import "public.hbuf"
+	// 用户信息
+	// User
 }

@@ -1,52 +1,96 @@
 package format
 
 import (
+	"bytes"
 	"fmt"
-	"hbuf/pkg/ast"
 	"hbuf/pkg/parser"
 	"hbuf/pkg/token"
 	"os"
+	"testing"
 )
 
-func ExampleFormat_format() {
-	fset := token.NewFileSet() // positions are relative to fset
-	src := []byte("" +
-		"package \"parser\" \n" +
-		"//引用parser.go \n" +
-		"import \"/home/yttx_heqian/develop/go/hbuf/pkg/parser/parser.go\" \n" +
-		"//引用11.go \n" +
-		"import \"/home/yttx_heqian/develop/go/hbuf/pkg/parser/11.go\" \n" +
-		"data NAME : Na,Nb { \n" +
-		"  String Type = 16 `json\"name\"` //姓名\n" +
-		"  String[] Info = 0 \n" +
-		"  String<int> other = 0 `json\"map\"` //姓名\n" +
-		"} \n" +
-		"\n " +
-		"data Type : Type{ \n" +
-		" int age = 15 `pr:id,json\"age\"` \n" +
-		"} \n" +
-		"\n" +
-		"server GetName{ \n" +
-		"   String name(int Id) \n" +
-		"} \n" +
-		"\n" +
-		"server GetAge : GetName{ \n" +
-		"   Int age(int Id = 1,String key = 2) \n" +
-		"} \n" +
-		"enum Type{ \n" +
-		"   New" +
-		"   Old" +
-		"} \n" +
-		"")
-
-	// Parse src but stop after processing the imports.
-	f, err := parser.ParseFile(fset, "", src, parser.AllErrors)
+func ExampleNode() {
+	const src = `package go="example"
+import "public.hbuf"
+enum Status{
+Enabled=1
+}
+[export:]
+data User:Base=1,Audit=2{
+  // 姓名
+  [lang:zhCn="姓名";en="Name"]
+  [export:filter="all","short"]
+  string? name=1
+  string?[]? aliases=2
+  Status?<string>? states=3
+}
+server UserServer:BaseServer=1{
+[tag:auth="manageApi"]
+User GetUser(GetUserReq req)=5
+}
+`
+	file, err := parser.ParseFile(token.NewFileSet(), "user.hbuf", src, parser.ParseComments)
 	if err != nil {
 		fmt.Println(err)
 		return
 	}
+	if err := Node(os.Stdout, file); err != nil {
+		fmt.Println(err)
+	}
 
-	ast.SortImports(fset, f)
-	Node(os.Stdout, f)
-	// output:
+	// Output:
+	// package go = "example"
+	//
+	// import "public.hbuf"
+	//
+	// enum Status {
+	//     Enabled = 1
+	// }
+	//
+	// [export:]
+	// data User:Base = 1, Audit = 2 {
+	//     // 姓名
+	//     [lang:zhCn="姓名"; en="Name"]
+	//     [export:filter="all", "short"]
+	//     string? name = 1
+	//     string?[]? aliases = 2
+	//     Status?<string>? states = 3
+	// }
+	//
+	// server UserServer:BaseServer = 1 {
+	//     [tag:auth="manageApi"]
+	//     User GetUser(GetUserReq req) = 5
+	// }
+}
+
+// TestNodeRoundTrip 检查多语言包、可空类型和字段标签在重复格式化后保持不变。
+func TestNodeRoundTrip(t *testing.T) {
+	const src = `package ts = "client"
+package go = "server"
+
+// 独立注释
+
+[export:]
+data Page {
+    // 预留字段
+
+    // 列表
+    int64?[]? ids = 1 ` + "`json:\"ids\"`" + ` // 编号
+}
+`
+	input := src
+	for i := 0; i < 2; i++ {
+		f, err := parser.ParseFile(token.NewFileSet(), "page.hbuf", input, parser.ParseComments)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var dst bytes.Buffer
+		if err := Node(&dst, f); err != nil {
+			t.Fatal(err)
+		}
+		if got := dst.String(); got != src {
+			t.Fatalf("格式化结果不符\n%s", got)
+		}
+		input = dst.String()
+	}
 }

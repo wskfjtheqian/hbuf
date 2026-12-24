@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -152,17 +154,25 @@ func TestBuildAll(t *testing.T) {
 		{"windows", "arm", ".exe"},
 	}
 
+	// 仅打包当前 Go 工具链支持的目标平台。
+	output, err := exec.Command("go", "tool", "dist", "list").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	supported := strings.Fields(string(output))
 	version := gitVersion()
 	for _, config := range list {
-		t.Log("Building server for " + config.GOOS + "/" + config.GOARCH)
-
-		bin := "./bin/hbuf" + config.Ext
-		err := build(t, bin, "GOOS="+config.GOOS, "GOARCH="+config.GOARCH, "CGO_ENABLED=0")
-		if err != nil {
-			t.Error(err)
-		}
-
-		buildZip(t, bin, "./bin/"+config.GOOS+"_"+config.GOARCH+"_"+version+".zip")
-		os.Remove(bin)
+		target := config.GOOS + "/" + config.GOARCH
+		t.Run(target, func(t *testing.T) {
+			if !slices.Contains(supported, target) {
+				t.Skipf("当前 Go 工具链不支持 %s", target)
+			}
+			bin := "./bin/hbuf" + config.Ext
+			if err := build(t, bin, "GOOS="+config.GOOS, "GOARCH="+config.GOARCH, "CGO_ENABLED=0"); err != nil {
+				t.Fatal(err)
+			}
+			buildZip(t, bin, "./bin/"+config.GOOS+"_"+config.GOARCH+"_"+version+".zip")
+			os.Remove(bin)
+		})
 	}
 }

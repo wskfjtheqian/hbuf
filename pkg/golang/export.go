@@ -107,8 +107,9 @@ func printExportDataCode(dst *build.Writer, name string, keys []string, groups m
 	dst.Code("func (g ").Code(name).Code(") ExportData(key string, zoneOffset int32, locale string) ([]any, error) {\n")
 	for _, field := range fields {
 		if build.IsDate(field.Type) {
-			dst.Import("github.com/wskfjtheqian/hbuf_golang/pkg/htime")
-			dst.Tab(1).Code("loc := htime.ZoneByOffset(zoneOffset)\n")
+			// 管理后台传递带符号的毫秒偏移，保留西半球的负号。
+			dst.Import("time")
+			dst.Tab(1).Code("loc := time.FixedZone(\"\", int(zoneOffset/1000))\n")
 			break
 		}
 	}
@@ -131,7 +132,9 @@ func printExportRow(dst *build.Writer, fields []exportField) {
 		name := build.StringToHumpName(field.Name.Name)
 		getter := "g.Get" + name + "()"
 		cell := "list[" + strconv.Itoa(i) + "] = "
-		composite := build.IsArray(field.Type) || build.IsMap(field.Type)
+		ident, _ := field.Type.Type().(*ast.Ident)
+		composite := build.IsArray(field.Type) || build.IsMap(field.Type) || ident != nil && ident.Obj != nil && ident.Obj.Kind == ast.Data
+		base := build.GetBaseType(field.Type)
 		tab := 2
 		if build.IsNil(field.Type) {
 			dst.Tab(tab).Code("if g.").Code(name).Code(" != nil {\n")
@@ -162,11 +165,23 @@ func printExportRow(dst *build.Writer, fields []exportField) {
 				dst.Code(".Format(").Code(strconv.Quote(field.column.Format)).Code(")")
 			}
 			dst.LF()
-		case field.column.Type == "text" && build.GetBaseType(field.Type) != build.String:
+		case field.column.Type == "text" && base != build.String:
 			dst.Import("fmt")
 			dst.Tab(tab).Code(cell).Code("fmt.Sprint(").Code(getter).Code(")\n")
 		case field.column.Type == "number" && build.IsDecimal(field.Type):
-			printExportDecimal(dst, tab, name, getter, cell)
+			printExportDecimal(dst, tab, getter, cell)
+		case (base == build.Int64 || base == build.Uint64) && (field.column.Format != "" || field.column.Type == "number"):
+			// 64 位计数超过 Excel 的 15 位精度时按文本写入。
+			dst.Import("fmt")
+			dst.Tab(tab).Code("if n := ").Code(getter).Code("; n >= 1_000_000_000_000_000")
+			if base == build.Int64 {
+				dst.Code(" || n <= -1_000_000_000_000_000")
+			}
+			dst.Code(" {\n")
+			dst.Tab(tab + 1).Code(cell).Code("fmt.Sprint(n)\n")
+			dst.Tab(tab).Code("} else {\n")
+			dst.Tab(tab + 1).Code(cell).Code("n\n")
+			dst.Tab(tab).Code("}\n")
 		default:
 			dst.Tab(tab).Code(cell).Code(getter).Code("\n")
 		}

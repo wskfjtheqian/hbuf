@@ -130,16 +130,16 @@ func exportTimeFormat(format string, text bool) (string, error) {
 	return result, err
 }
 
-// printExportDecimal 金额按 Excel 的 15 位有效数字回读校验，避免静默损失精度。
-func printExportDecimal(dst *build.Writer, tab int, name, getter, cell string) {
-	dst.Import("fmt")
+// printExportDecimal 超过 Excel 15 位有效数字时，仅将该单元格按原文写入。
+func printExportDecimal(dst *build.Writer, tab int, getter, cell string) {
 	dst.Import("strconv")
 	dst.Import("github.com/shopspring/decimal")
 	dst.Tab(tab).Code("amount := ").Code(getter).Code("\n")
 	dst.Tab(tab).Code("number := amount.InexactFloat64()\n")
 	dst.Tab(tab).Code("rounded, err := decimal.NewFromString(strconv.FormatFloat(number, 'g', 15, 64))\n")
 	dst.Tab(tab).Code("if err != nil || !amount.Equal(rounded) {\n")
-	dst.Tab(tab + 1).Code("return nil, fmt.Errorf(").Code(strconv.Quote(name + " 超出 Excel 数值精度，请按文本导出")).Code(")\n")
+	dst.Tab(tab + 1).Code(cell).Code("amount.String()\n")
+	dst.Tab(tab).Code("} else {\n")
+	dst.Tab(tab + 1).Code(cell).Code("number\n")
 	dst.Tab(tab).Code("}\n")
-	dst.Tab(tab).Code(cell).Code("number\n")
 }

@@ -37,6 +37,9 @@ data Report:Base = 1 {
 
 	[export:]
 	int32[] ids = 3
+
+	[export:]
+	Base? detail = 4
 }
 `
 	dir, err := buildExportTest(t, source)
@@ -75,7 +78,7 @@ data Report:Base = 1 {
 		`case "short":`, `case "a\"b":`, `headers[0] = "状态"`, `headers[1] = "状态"`,
 		`headers[1] = "Report \"Status\""`,
 		"list[0] = g.GetState().ToLang(locale)", "list[1] = g.GetState().ToLang(locale)",
-		"if item == nil {", "labels[i] = item.ToLang(locale)", "json.Marshal(g.GetIds())",
+		"if item == nil {", "labels[i] = item.ToLang(locale)", "json.Marshal(g.GetIds())", "json.Marshal(g.GetDetail())",
 	)
 }
 
@@ -132,6 +135,12 @@ data Log {
 
 	[export:format="@"]
 	uint64 external_id = 3
+
+	[export:format="#,##0"]
+	uint64 count = 4
+
+	[export:type="number"]
+	int64? balance = 5
 }
 `)
 	if err != nil {
@@ -165,9 +174,12 @@ data Log {
 			`Format: "yyyy/mm/dd hh:mm:ss", Width: 22, Align: "center"`,
 			`Type: "number", Format: "#,##0.00", Width: 18, Align: "right"`,
 			`Vertical: "top", Wrap: true, Font: "Arial", FontSize: 11.5, Bold: true, Italic: true, Color: "#ABCDEF", BgColor: "#998877", Border: "thin"`,
+			`loc := time.FixedZone("", int(zoneOffset/1000))`,
 			"list[0] = fmt.Sprint(g.GetOrderId())", "list[1] = g.GetDay().In(loc)", "list[2] = g.GetCreated().In(loc)",
-			"amount := g.GetAmount()", "!amount.Equal(rounded)", "list[4] = number",
+			"amount := g.GetAmount()", "!amount.Equal(rounded)", "list[4] = amount.String()", "list[4] = number",
 			`list[1] = g.GetLogged().In(loc).Format("2006/01/02")`, "list[2] = fmt.Sprint(g.GetExternalId())",
+			"if n := g.GetCount(); n >= 1_000_000_000_000_000 {", "list[3] = fmt.Sprint(n)",
+			"if n := g.GetBalance(); n >= 1_000_000_000_000_000 || n <= -1_000_000_000_000_000 {", "list[4] = n",
 		} {
 			if !strings.Contains(string(code), want) {
 				t.Errorf("缺少 %q", want)

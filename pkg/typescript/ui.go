@@ -92,7 +92,7 @@ func (b *Builder) getUI(tags []*ast.Tag) *ui {
 				}
 			} else if "formAttr" == item.Name.Name {
 				for _, value := range item.Values {
-					form.formAttr = append(form.table, value.Value[1:len(value.Value)-1])
+					form.formAttr = append(form.formAttr, value.Value[1:len(value.Value)-1])
 				}
 			} else if "onlyRead" == item.Name.Name {
 				form.onlyRead = "true" == item.Values[0].Value[1:len(item.Values[0].Value)-1]
@@ -640,6 +640,11 @@ func (b *Builder) printForm(dst *build.Writer, typ *ast.DataType, u *ui) {
 
 		if "object" != formTag || len(form.form) > 1 {
 			dst.Tab(5).Code("<el-form-item")
+			// 组控件的根节点不是可关联的输入框，使用 Element Plus 的 aria-labelledby。
+			if customTag == "el-radio-group" || customTag == "el-color-picker" ||
+				(customTag == "" && (formTag == "radio" || formTag == "radioButton" || formTag == "color")) {
+				dst.Code(" for=\"\"")
+			}
 			isCord(dst, 0, " class", func(dst *build.Writer, name string) {
 				dst.Code("=\"").Code(className).Code("\"")
 			})
@@ -717,6 +722,11 @@ func (b *Builder) printForm(dst *build.Writer, typ *ast.DataType, u *ui) {
 			}
 			dst.Code("}\n")
 			if isArray {
+				if customTag == "el-date-picker" {
+					isCord(dst, 7, "name", func(dst *build.Writer, name string) {
+						dst.Code("={[\"").Code(fieldName).Code("Start\", \"").Code(fieldName).Code("End\"]}\n")
+					})
+				}
 				isCord(dst, 7, "default-time", func(dst *build.Writer, name string) {
 					dst.Code("={[new Date(2000, 1, 1, 0, 0, 0, 0), new Date(2000, 1, 1, 23, 59, 59, 999)]}\n")
 				})
@@ -761,8 +771,8 @@ func (b *Builder) printForm(dst *build.Writer, typ *ast.DataType, u *ui) {
 				dst.Code("={ctx.$datePackerShortcuts(\"").Code(dateType).Code("\", ctx.$t)}\n")
 			})
 
-			isCord(dst, 7, "shortcuts", func(dst *build.Writer, name string) {
-				dst.Code("size={props.size}\n")
+			isCord(dst, 7, "size", func(dst *build.Writer, name string) {
+				dst.Code("={props.size}\n")
 			})
 
 			isCord(dst, 7, "clearable", func(dst *build.Writer, name string) {

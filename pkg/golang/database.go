@@ -117,30 +117,34 @@ func (b *Builder) printDatabaseCode(dst *build.Writer, typ *ast.DataType) error 
 		}
 	}
 
-	val := strings.ToLower(fdb.List)
-	if "self" == val || "parent" == val {
-		w := wFields
-		f := fields
-		if "self" == val {
-			f = wFields
-		}
-		b.printListData(dst, typ, val, db, w, f, fType, c)
+	list := isListMode(fdb.List)
+	async := isListMode(fdb.ListAsync)
+	query := listQuery{
+		name:   build.StringToHumpName(fType.Name.Name),
+		row:    build.StringToHumpName(typ.Name.Name),
+		fields: wFields,
+		table:  db.Name,
+		join:   len(db.Join) > 0 && strings.EqualFold(db.Join[0], "true"),
+		cache:  c,
+		shared: list && async || (list || async) && fdb.Count != nil,
 	}
-
-	val = strings.ToLower(fdb.ListAsync)
-	if "self" == val || "parent" == val {
-		w := wFields
-		f := fields
-		if "self" == val {
-			f = wFields
-		}
-		b.printListAsyncData(dst, typ, val, db, w, f, fType, c)
+	if query.join {
+		query.cache = nil
+	}
+	if query.shared {
+		b.printSharedQueryFrom(dst, query)
+	}
+	if list {
+		b.printListData(dst, query)
+	}
+	if async {
+		b.printListAsyncData(dst, query)
 	}
 
 	if 0 < len(fdb.Map) {
 		ks := strings.Split(fdb.Map, ":")
 		if 1 < len(ks) {
-			val = strings.ToLower(ks[1])
+			val := strings.ToLower(ks[1])
 			if ("self" == val || "parent" == val) && 0 < len(ks[0]) {
 				w := wFields
 				f := fields
@@ -153,7 +157,7 @@ func (b *Builder) printDatabaseCode(dst *build.Writer, typ *ast.DataType) error 
 	}
 
 	if fdb.Count != nil {
-		if err := b.printCountData(dst, typ, db, wFields, fType, fields, c, fdb.Count); err != nil {
+		if err := b.printCountData(dst, query, fdb.Count); err != nil {
 			return err
 		}
 	}
@@ -178,7 +182,7 @@ func (b *Builder) printDatabaseCode(dst *build.Writer, typ *ast.DataType) error 
 		b.printRemoveData(dst, db, writeWhere, fType, nil != c)
 	}
 
-	val = strings.ToLower(fdb.Insert)
+	val := strings.ToLower(fdb.Insert)
 	if "self" == val || "parent" == val {
 		w := wFields
 		f := fields
@@ -698,15 +702,27 @@ func (b *Builder) printGroup(dst *build.Writer, fields []*build.DBField) bool {
 	return found
 }
 
+// printGroupBy 只在实际存在分组时追加分组子句。
+func printGroupBy(dst *build.Writer, count bool) {
+	dst.Tab(1).Code("if !group.IsEmpty() {\n")
+	dst.Tab(2).Code("s.T(\"GROUP BY \").Join(&group)")
+	if count {
+		dst.Code(".T(\") AS grouped\")")
+	}
+	dst.Code("\n\t}\n")
+}
+
 func (b *Builder) getParamWhere(dst *build.Writer, fields []*build.DBField, page, orderBy, groupBy bool, dName string) *build.Writer {
 	where := b.getWhere(dst, fields, false)
-
 	if groupBy && b.printGroup(where, fields) {
-		where.Tab(1).Code("if !group.IsEmpty() {\n")
-		where.Tab(2).Code("s.T(\"GROUP BY \").Join(&group)\n")
-		where.Tab(1).Code("}\n")
+		printGroupBy(where, false)
 	}
+	b.printOrderPage(where, fields, page, orderBy)
+	return where
+}
 
+// printOrderPage 生成排序和分页，统计查询不调用此方法。
+func (b *Builder) printOrderPage(where *build.Writer, fields []*build.DBField, page, orderBy bool) {
 	if orderBy {
 		temp := false
 		for _, field := range fields {
@@ -788,7 +804,6 @@ func (b *Builder) getParamWhere(dst *build.Writer, fields []*build.DBField, page
 			}
 		}
 	}
-	return where
 }
 
 func (b *Builder) findField(fields []*build.DBField, name string) *build.DBField {
@@ -946,40 +961,86 @@ func (b *Builder) printJoin(dst *build.Writer, typ *ast.DataType, db *build.DB, 
 	return nil
 }
 
-func (b *Builder) printListData(dst *build.Writer, typ *ast.DataType, key string, db *build.DB, wFields []*build.DBField, fields []*build.DBField, fType *ast.DataType, c *cache) {
-	dst.Import("context")
-	dst.Import("github.com/wskfjtheqian/hbuf_golang/pkg/hsql", "db")
+// isListMode 判断是否需要生成列表或流式导出方法。
+func isListMode(mode string) bool {
+	return strings.EqualFold(mode, "self") || strings.EqualFold(mode, "parent")
+}
 
-	fName := build.StringToHumpName(fType.Name.Name)
-	dName := build.StringToHumpName(typ.Name.Name)
-	if typ != fType {
-		key = "self"
-	} else if "self" == key {
-		dName = fName
+// listQuery 保存同一请求的列表、流式导出和计数共用的查询信息。
+type listQuery struct {
+	name, row string
+	fields    []*build.DBField
+	table     string
+	join      bool
+	cache     *cache
+	shared    bool
+}
+
+// printSharedQueryFrom 只有缓存查询需要将实际库表名传回调用方。
+func (b *Builder) printSharedQueryFrom(dst *build.Writer, q listQuery) {
+	dst.Code("// dbQueryFrom 复用表来源、软删除和筛选条件。\n")
+	dst.Code("func (g " + q.name + ") dbQueryFrom(ctx context.Context, s *db.Builder)")
+	if q.cache != nil {
+		dst.Code(" (string, string)")
 	}
-	w := b.getParamWhere(dst, wFields, true, true, true, dName)
-	dst.AddImports(w.GetImports())
+	dst.Code(" {\n")
+	b.printQueryFromBody(dst, q)
+	if q.cache != nil {
+		dst.Tab(1).Code("return schema, table\n")
+	}
+	dst.Code("}\n\n")
+}
 
-	dst.Code("func (g " + fName + ") DbList(ctx context.Context, columns ...").Code(dName).Code("Field) ([]").Code(dName).Code(", error) {\n")
-	dst.Tab(1).Code("var val ").Code(dName).Code("\n")
-	dst.Tab(1).Code("s := db.NewBuilder()\n")
-
-	dst.Import("strings")
-	dst.Tab(1).Code("s.T(\"SELECT \").T(strings.Join(val.DbScanNames(columns...), \", \")).T(\" FROM \")\n")
-	join := len(db.Join) > 0 && strings.ToLower(db.Join[0]) == "true"
-	if join {
-		dst.Tab(1).Code("s.Join(val.DbJoin(ctx))\n")
-		dst.Tab(1).Code("s.T(\"WHERE\")").Code(".Join(val.DbWhere())\n")
+// printQueryFromBody 统一生成单表或联表的来源、软删除条件和请求筛选条件。
+func (b *Builder) printQueryFromBody(dst *build.Writer, q listQuery) {
+	if q.join {
+		dst.Tab(1).Code("var source " + q.row + "\n")
+		dst.Tab(1).Code("s.Join(source.DbJoin(ctx)).T(\"WHERE\").Join(source.DbWhere())\n")
 	} else {
-		dst.Tab(1).Code("schema, table := db.SchemaTable(ctx, \"").Code(db.Name).Code("\")\n")
+		dst.Tab(1).Code("schema, table := db.SchemaTable(ctx, \"").Code(q.table).Code("\")\n")
 		dst.Tab(1).Code("s.T(schema).T(\".\").T(table)\n")
 		dst.Tab(1).Code("s.T(\"WHERE is_deleted = 0\")\n")
 	}
+	where := b.getWhere(dst, q.fields, false)
+	dst.ImportByWriter(where)
+	dst.Code(where.String())
+}
 
-	dst.Code(w.GetCode().String())
+// printQueryFrom 单个查询直接内联，多种查询调用同一个私有方法。
+func (b *Builder) printQueryFrom(dst *build.Writer, q listQuery, cached bool) {
+	if !q.shared {
+		b.printQueryFromBody(dst, q)
+		return
+	}
+	dst.Tab(1)
+	if cached {
+		dst.Code("schema, table := ")
+	}
+	dst.Code("g.dbQueryFrom(ctx, s)\n")
+}
 
+// printListQuery 列表与流式导出使用相同的选列、筛选、分组、排序和分页。
+func (b *Builder) printListQuery(dst *build.Writer, q listQuery, cached bool) {
+	dst.Import("context")
+	dst.Import("database/sql")
+	dst.Import("github.com/wskfjtheqian/hbuf_golang/pkg/hsql", "db")
+	dst.Import("strings")
+	dst.Tab(1).Code("var val ").Code(q.row).Code("\n")
+	dst.Tab(1).Code("s := db.NewBuilder()\n")
+	dst.Tab(1).Code("s.T(\"SELECT \").T(strings.Join(val.DbScanNames(columns...), \", \")).T(\" FROM \")\n")
+	b.printQueryFrom(dst, q, cached)
+	if b.printGroup(dst, q.fields) {
+		printGroupBy(dst, false)
+	}
+	b.printOrderPage(dst, q.fields, true, true)
+}
+
+func (b *Builder) printListData(dst *build.Writer, q listQuery) {
+	dName, c := q.row, q.cache
+	dst.Code("func (g " + q.name + ") DbList(ctx context.Context, columns ...").Code(dName).Code("Field) ([]").Code(dName).Code(", error) {\n")
+	b.printListQuery(dst, q, c != nil)
 	tab := 0
-	if nil != c && !join {
+	if nil != c {
 		tab = 1
 		dst.Import("math/rand")
 		dst.Import("time")
@@ -988,7 +1049,6 @@ func (b *Builder) printListData(dst *build.Writer, typ *ast.DataType, key string
 		dst.Code("-").Code(strconv.Itoa(c.min)).Code(")+").Code(strconv.Itoa(c.min)).Code(")*time.Second, ")
 		dst.Code("func(ctx context.Context) ([]").Code(dName).Code(", error) {\n")
 	}
-	dst.Import("database/sql")
 	dst.Tab(tab + 1).Code("var ret []").Code(dName).Code("\n")
 	dst.Tab(tab + 1).Code("_, err := s.Query(ctx, func(rows *sql.Rows) (bool, error) {\n")
 	dst.Tab(tab + 2).Code("var val ").Code(dName).Code("\n")
@@ -1000,58 +1060,26 @@ func (b *Builder) printListData(dst *build.Writer, typ *ast.DataType, key string
 	dst.Tab(tab + 1).Code("})\n")
 
 	dst.Tab(tab + 1).Code("return ret, err\n")
-	if nil != c && !join {
+	if nil != c {
 		dst.Tab(1).Code("})\n")
 	}
 	dst.Code("}\n")
 	dst.Code("\n")
 }
 
-func (b *Builder) printListAsyncData(dst *build.Writer, typ *ast.DataType, key string, db *build.DB, wFields []*build.DBField, fields []*build.DBField, fType *ast.DataType, c *cache) {
-	dst.Import("context")
-	dst.Import("github.com/wskfjtheqian/hbuf_golang/pkg/hsql", "db")
-
-	fName := build.StringToHumpName(fType.Name.Name)
-	dName := build.StringToHumpName(typ.Name.Name)
-	if typ != fType {
-		key = "self"
-	} else if "self" == key {
-		dName = fName
-	}
-	w := b.getParamWhere(dst, wFields, true, true, true, dName)
-	dst.AddImports(w.GetImports())
-
-	dst.Code("func (g " + fName + ") DbListAsync(ctx context.Context, fn func(ctx context.Context, ret *").Code(dName).Code(") (bool, error), columns ...").Code(dName).Code("Field) error {\n")
-	dst.Tab(1).Code("var val ").Code(dName).Code("\n")
-	dst.Tab(1).Code("s := db.NewBuilder()\n")
-
-	dst.Import("strings")
-	dst.Tab(1).Code("s.T(\"SELECT \").T(strings.Join(val.DbScanNames(columns...), \", \")).T(\" FROM \")\n")
-	join := len(db.Join) > 0 && strings.ToLower(db.Join[0]) == "true"
-	if join {
-		dst.Tab(1).Code("s.Join(val.DbJoin(ctx))\n")
-		dst.Tab(1).Code("s.T(\"WHERE\")").Code(".Join(val.DbWhere())\n")
-	} else {
-		dst.Tab(1).Code("schema, table := db.SchemaTable(ctx, \"").Code(db.Name).Code("\")\n")
-		dst.Tab(1).Code("s.T(schema).T(\".\").T(table)\n")
-		dst.Tab(1).Code("s.T(\"WHERE is_deleted = 0\")\n")
-	}
-	dst.Code(w.GetCode().String())
-
-	tab := 0
-	dst.Import("database/sql")
-	dst.Tab(tab + 1).Code("_, err := s.Query(ctx, func(rows *sql.Rows) (bool, error) {\n")
-	dst.Tab(tab + 2).Code("var val ").Code(dName).Code("\n")
-	dst.Tab(tab + 2).Code("err := rows.Scan(val.DbScanColumns(columns...)...)\n")
-	dst.Tab(tab + 2).Code("if err != nil {\n")
-	dst.Tab(tab + 3).Code("return false, err\n")
-	dst.Tab(tab + 2).Code("}\n")
-	dst.Tab(tab + 2).Code("return fn(ctx, &val)\n")
-	dst.Tab(tab + 1).Code("})\n")
-
+func (b *Builder) printListAsyncData(dst *build.Writer, q listQuery) {
+	dst.Code("func (g " + q.name + ") DbListAsync(ctx context.Context, fn func(ctx context.Context, ret *").Code(q.row).Code(") (bool, error), columns ...").Code(q.row).Code("Field) error {\n")
+	b.printListQuery(dst, q, false)
+	dst.Tab(1).Code("_, err := s.Query(ctx, func(rows *sql.Rows) (bool, error) {\n")
+	dst.Tab(2).Code("var val ").Code(q.row).Code("\n")
+	dst.Tab(2).Code("err := rows.Scan(val.DbScanColumns(columns...)...)\n")
+	dst.Tab(2).Code("if err != nil {\n")
+	dst.Tab(3).Code("return false, err\n")
+	dst.Tab(2).Code("}\n")
+	dst.Tab(2).Code("return fn(ctx, &val)\n")
+	dst.Tab(1).Code("})\n")
 	dst.Tab(1).Code("return err\n")
-	dst.Code("}\n")
-	dst.Code("\n")
+	dst.Code("}\n\n")
 }
 
 func (b *Builder) printMapData(dst *build.Writer, key string, typ *ast.DataType, db *build.DB, wFields []*build.DBField, fields []*build.DBField, fType *ast.DataType, keyName string, c *cache) {
@@ -1110,26 +1138,14 @@ func (b *Builder) printMapData(dst *build.Writer, key string, typ *ast.DataType,
 	dst.Code("\n")
 }
 
-func (b *Builder) printCountData(dst *build.Writer, typ *ast.DataType, db *build.DB, wFields []*build.DBField, fType *ast.DataType, fFields []*build.DBField, c *cache, count *ast.BasicLit) error {
+func (b *Builder) printCountData(dst *build.Writer, q listQuery, count *ast.BasicLit) error {
 	dst.Import("context")
 	dst.Import("github.com/wskfjtheqian/hbuf_golang/pkg/hsql", "db")
 
-	fName := build.StringToHumpName(fType.Name.Name)
-
-	w := b.getWhere(dst, wFields, false)
-	dst.AddImports(w.GetImports())
-
-	dst.Code("func (g " + fName + ") DbCount(ctx context.Context) (int64, error) {\n")
-	join := len(db.Join) > 0 && strings.ToLower(db.Join[0]) == "true"
-	if join {
-		dName := build.StringToHumpName(typ.Name.Name)
-		dst.Tab(1).Code("var v ").Code(dName).Code("\n")
-	} else {
-		dst.Tab(1).Code("schema, table := db.SchemaTable(ctx, \"").Code(db.Name).Code("\")\n")
-	}
-
+	c := q.cache
+	dst.Code("func (g " + q.name + ") DbCount(ctx context.Context) (int64, error) {\n")
 	dst.Tab(1).Code("s := db.NewBuilder()\n")
-	grouped := b.printGroup(dst, wFields)
+	grouped := b.printGroup(dst, q.fields)
 	if grouped {
 		dst.Tab(1).Code("if !group.IsEmpty() {\n")
 		dst.Tab(2).Code("s.T(\"SELECT COUNT(1) FROM (SELECT 1 FROM \")\n")
@@ -1137,29 +1153,22 @@ func (b *Builder) printCountData(dst *build.Writer, typ *ast.DataType, db *build
 	}
 	dst.Tab(1).Code("s.T(\"SELECT COUNT(\")")
 
-	err := b.printCount(dst, count, wFields, "", "")
+	err := b.printCount(dst, count, q.fields, "", "")
 	if err != nil {
 		return err
 	}
 
-	dst.Code(".T(\") FROM \")")
+	dst.Code(".T(\") FROM \")\n")
 	if grouped {
-		dst.Code("\n\t}\n\ts")
-	}
-	if join {
-		dst.Code(".Join(v.DbJoin(ctx)).T(\"WHERE\").Join(v.DbWhere())\n")
-	} else {
-		dst.Code(".T(schema).T(\".\").T(table).T(\" WHERE is_deleted = 0\")\n")
-	}
-	dst.Code(w.GetCode().String())
-	if grouped {
-		dst.Tab(1).Code("if !group.IsEmpty() {\n")
-		dst.Tab(2).Code("s.T(\"GROUP BY \").Join(&group).T(\") AS grouped\")\n")
 		dst.Tab(1).Code("}\n")
+	}
+	b.printQueryFrom(dst, q, c != nil)
+	if grouped {
+		printGroupBy(dst, true)
 	}
 
 	tab := 0
-	if nil != c && !join {
+	if nil != c {
 		tab = 1
 		dst.Import("math/rand")
 		dst.Import("time")
@@ -1174,7 +1183,7 @@ func (b *Builder) printCountData(dst *build.Writer, typ *ast.DataType, db *build
 	dst.Tab(tab + 2).Code("return false, rows.Scan(&val)\n")
 	dst.Tab(tab + 1).Code("})\n")
 	dst.Tab(tab + 1).Code("return val, err\n")
-	if nil != c && !join {
+	if nil != c {
 		dst.Tab(1).Code("})\n")
 	}
 	dst.Code("}\n")

@@ -588,7 +588,7 @@ func (b *Builder) printForm(dst *build.Writer, typ *ast.DataType, u *ui) error {
 	dst.Tab(2).Code("filter: (Function as unknown) as () => (item: string) => boolean,\n")
 	dst.Tab(2).Code("model: ")
 	b.printType(dst, typ.Name, false, false, false)
-	dst.Tab(1).Code("\n")
+	dst.LF()
 	dst.Tab(1).Code("},\n")
 	dst.Tab(1).Code("setup(props: Record<string, any>) {\n")
 	dst.Import("element-plus", "useLocale")

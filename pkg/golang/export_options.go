@@ -3,7 +3,6 @@ package golang
 import (
 	"fmt"
 	"hbuf/pkg/build"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -33,7 +32,7 @@ type ExportOption = struct {
 	Columns                                 []ExportColumn
 }
 `
-	if err := os.WriteFile(path, []byte("package "+pkg+"\n"+types), 0666); err != nil {
+	if err := writeGoFile(path, []byte("package "+pkg+"\n"+types)); err != nil {
 		return err
 	}
 	written[path] = true

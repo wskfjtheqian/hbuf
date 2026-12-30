@@ -1,6 +1,9 @@
 package golang
 
 import (
+	"bytes"
+	"fmt"
+	"go/format"
 	"go/printer"
 	ast "hbuf/pkg/ast"
 	"hbuf/pkg/build"
@@ -173,21 +176,11 @@ func Build(file *ast.File, fSet *token.FileSet, param *build.Param) error {
 }
 
 func (b *Builder) writerFile(data *build.Writer, packages string, out string, i int) error {
-	fc, err := os.Create(out)
-	if err != nil {
-		return err
-	}
-	defer func(fc *os.File) {
-		err := fc.Close()
-		if err != nil {
-			print(err)
-		}
-	}(fc)
-
-	_, _ = fc.WriteString("package " + packages + "\n\n")
+	var fc bytes.Buffer
+	fc.WriteString("package " + packages + "\n\n")
 
 	if 0 < len(data.GetImports()) {
-		_, _ = fc.WriteString("import (\n")
+		fc.WriteString("import (\n")
 		imps1 := make(map[string]string, len(data.GetImports()))
 		imps2 := make(map[string]string, len(data.GetImports()))
 		for key, val := range data.GetImports() {
@@ -208,23 +201,49 @@ func (b *Builder) writerFile(data *build.Writer, packages string, out string, i 
 		imp1 := build.GetMapKeys(imps1)
 		sort.Strings(imp1)
 		for _, key := range imp1 {
-			_, _ = fc.WriteString("\t\"" + key + "\"\n")
+			fc.WriteString("\t\"" + key + "\"\n")
 		}
 
 		if len(imps2) > 0 {
-			_, _ = fc.WriteString("\n")
+			fc.WriteString("\n")
 
 			imp2 := build.GetMapKeys(imps2)
 			sort.Strings(imp2)
 			for _, key := range imp2 {
-				_, _ = fc.WriteString("\t" + key + " \"" + imps2[key] + "\"\n")
+				fc.WriteString("\t" + key + " \"" + imps2[key] + "\"\n")
 			}
 		}
-		_, _ = fc.WriteString(")\n\n")
+		fc.WriteString(")\n\n")
 	}
 	code := data.GetCode().String()
-	_, _ = fc.WriteString(code[:len(code)-1])
-	return nil
+	fc.WriteString(code[:len(code)-1])
+	return writeGoFile(out, fc.Bytes())
+}
+
+// writeGoFile 保留已有文件的排版，新文件使用 gofmt 格式。
+func writeGoFile(path string, code []byte) error {
+	old, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if bytes.Equal(old, code) {
+		return nil
+	}
+	formatted, err := format.Source(code)
+	if err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	if len(old) > 0 {
+		prev, err := format.Source(old)
+		if err == nil && bytes.Equal(prev, formatted) {
+			return nil
+		}
+		if err == nil && !bytes.Equal(prev, old) {
+			// 历史文件未使用 gofmt，内容改变时沿用原生成模板。
+			formatted = code
+		}
+	}
+	return os.WriteFile(path, formatted, 0666)
 }
 
 func (b *Builder) Node(dst *GoWriter, fset *token.FileSet, node interface{}) error {

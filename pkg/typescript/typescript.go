@@ -1,12 +1,14 @@
 package ts
 
 import (
+	"bytes"
 	"go/printer"
 	"hbuf/pkg/ast"
 	"hbuf/pkg/build"
 	"hbuf/pkg/token"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -159,17 +161,18 @@ func (b *Builder) GetDataType(file *ast.File, name string) *ast.Object {
 	return nil
 }
 
+// 仅兼容旧生成器在导入项和表单 model 后写入的空白。
+var oldEntry = regexp.MustCompile(`(?m)^(?:    (?:type )?\w+, |\t\tmodel: \w+\t)$`)
+var cleanEntry = regexp.MustCompile(`(?m)^(?:    (?:type )?\w+,|\t\tmodel: \w+)$`)
+var formModel = regexp.MustCompile(`(?m)^\t\tmodel: \w+\n\t},\n\tsetup\(`)
+
 func writerFile(data *build.Writer, out string) error {
-	fc, err := os.Create(out)
-	if err != nil {
+	old, err := os.ReadFile(out)
+	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	defer func(fc *os.File) {
-		err := fc.Close()
-		if err != nil {
-			print(err)
-		}
-	}(fc)
+	legacy := oldEntry.Match(old) && !cleanEntry.Match(old)
+	var fc bytes.Buffer
 	if 0 < len(data.GetImports()) {
 		imps := make([]string, len(data.GetImports()))
 
@@ -185,28 +188,45 @@ func writerFile(data *build.Writer, out string) error {
 			if strings.LastIndex(out, strings.ReplaceAll(val, "./", string(filepath.Separator))) != -1 {
 				continue
 			}
-			_, _ = fc.WriteString("import {")
+			fc.WriteString("import {")
 
 			maps := temp[val]
 			keys := build.GetMapKeys(maps)
 			sort.Strings(keys)
 			for index, key := range keys {
-				if index != 0 {
-					_, _ = fc.WriteString(", ")
-				}
-				_, _ = fc.WriteString("\n    ")
+				line := "\n    "
 				if maps[key] == 0 {
-					_, _ = fc.WriteString("type ")
+					line += "type "
 				}
-				_, _ = fc.WriteString(key)
+				line += key
+				if index < len(keys)-1 {
+					line += ","
+					if legacy || bytes.Contains(old, []byte(line+" \n")) {
+						line += " "
+					}
+				}
+				fc.WriteString(line)
 			}
-			_, _ = fc.WriteString("\n} from \"" + val + "\"\n")
+			fc.WriteString("\n} from \"" + val + "\"\n")
 		}
 	}
-	_, _ = fc.WriteString("\n")
+	fc.WriteString("\n")
 
-	_, _ = fc.WriteString(data.GetCode().String())
-	return nil
+	body := data.GetCode().String()
+	if len(old) > 0 && filepath.Ext(out) == ".tsx" {
+		body = formModel.ReplaceAllStringFunc(body, func(block string) string {
+			padded := strings.Replace(block, "\n", "\t\n", 1)
+			if legacy || bytes.Contains(old, []byte(padded)) {
+				return padded
+			}
+			return block
+		})
+	}
+	fc.WriteString(body)
+	if bytes.Equal(old, fc.Bytes()) {
+		return nil
+	}
+	return os.WriteFile(out, fc.Bytes(), 0666)
 }
 
 func (b *Builder) Node(dst *DartWriter, fset *token.FileSet, node interface{}) error {

@@ -153,25 +153,29 @@ func (b *Builder) printDatabaseCode(dst *build.Writer, typ *ast.DataType) error 
 	}
 
 	if fdb.Count != nil {
-		b.printCountData(dst, typ, db, wFields, fType, fields, c, fdb.Count)
+		if err := b.printCountData(dst, typ, db, wFields, fType, fields, c, fdb.Count); err != nil {
+			return err
+		}
+	}
+
+	// 实体写入必须按主键定位，只有独立的条件请求可以显式允许全表写入。
+	var writeWhere *build.Writer
+	if fdb.Del || fdb.Remove || fdb.Update != "" || fdb.Set != "" || fdb.Change != "" {
+		w := wFields
+		if typ == fType && key != nil {
+			pk := *key.DB
+			pk.Where = []string{"AND " + primaryColumn(key) + " = ?"}
+			w = []*build.DBField{{DB: &pk, Field: key.Field}}
+		}
+		writeWhere = b.getWhere(dst, w, typ == fType || !fdb.AllowAll)
 	}
 
 	if fdb.Del {
-		w := wFields
-		if typ == fType {
-			key.DB.Where = []string{"AND id = ?"}
-			w = []*build.DBField{key}
-		}
-		b.printDeleteData(dst, db, w, fType, nil != c)
+		b.printDeleteData(dst, db, writeWhere, fType, nil != c)
 	}
 
 	if fdb.Remove {
-		w := wFields
-		if typ == fType {
-			key.DB.Where = []string{"AND id = ?"}
-			w = []*build.DBField{key}
-		}
-		b.printRemoveData(dst, db, w, fType, nil != c)
+		b.printRemoveData(dst, db, writeWhere, fType, nil != c)
 	}
 
 	val = strings.ToLower(fdb.Insert)
@@ -195,46 +199,33 @@ func (b *Builder) printDatabaseCode(dst *build.Writer, typ *ast.DataType) error 
 
 	val = strings.ToLower(fdb.Update)
 	if "self" == val || "parent" == val {
-		w := wFields
 		f := fields
 		if "self" == val {
 			f = wFields
 		}
-		if typ == fType {
-			key.DB.Where = []string{"AND id = ?"}
-			w = []*build.DBField{key}
-		}
-		b.printUpdateData(dst, typ, val, db, w, f, fType, c)
+		b.printUpdateData(dst, typ, val, db, writeWhere, f, fType, c)
 	}
 
 	val = strings.ToLower(fdb.Set)
 	if "self" == val || "parent" == val {
-		w := wFields
 		f := fields
 		if "self" == val {
 			f = wFields
 		}
-		if typ == fType {
-			key.DB.Where = []string{"AND id = ?"}
-			w = []*build.DBField{key}
-		}
-		b.printSetData(dst, typ, val, db, w, f, fType, c)
+		b.printSetData(dst, typ, val, db, writeWhere, f, fType, c)
 	}
 
 	isTemp := false
 	val = strings.ToLower(fdb.Change)
 	if "self" == val || "parent" == val {
-		w := wFields
 		f := fields
 		if "self" == val {
 			f = wFields
 		}
 		if typ == fType {
 			isTemp = true
-			key.DB.Where = []string{"AND id = ?"}
-			w = []*build.DBField{key}
 		}
-		b.printUpdateChange(dst, typ, val, db, w, f, fType, c)
+		b.printUpdateChange(dst, typ, val, db, writeWhere, f, fType, c)
 	}
 
 	val = strings.ToLower(fdb.Changes)
@@ -245,7 +236,6 @@ func (b *Builder) printDatabaseCode(dst *build.Writer, typ *ast.DataType) error 
 		}
 		if typ == fType {
 			isTemp = true
-			key.DB.Where = []string{"AND id = ?"}
 		}
 		b.printUpdateChanges(dst, typ, val, db, key, f, fType, c)
 	}
@@ -601,59 +591,120 @@ func (b *Builder) getItemAndValue(fields []*build.DBField, key string) ([]string
 
 }
 
-func (b *Builder) getParamWhere(dst *build.Writer, fields []*build.DBField, page, orderBy, groupBy bool, dName string) *build.Writer {
+// primaryColumn 保留未标注主键的旧表默认使用 id 的约定。
+func primaryColumn(key *build.DBField) string {
+	if key.DB.Key {
+		return key.DB.Name
+	}
+	return "id"
+}
+
+// isWriteCondition 排除脚手架生成的默认条件和空片段。
+func isWriteCondition(text string) bool {
+	condition := strings.ToLower(strings.Join(strings.Fields(text), ""))
+	switch strings.TrimPrefix(condition, "and") {
+	case "", "1=1", "true", "is_deleted=0":
+		return false
+	}
+	return true
+}
+
+// getWhere 只统计实际加入 SQL 的业务条件，写入语句自带的默认条件不参与判断。
+func (b *Builder) getWhere(dst *build.Writer, fields []*build.DBField, write bool) *build.Writer {
 	where := build.NewWriter()
 	where.Packages = dst.Packages
-
-	for _, field := range fields {
-		text := field.DB.Where
-		fieldName := build.StringToHumpName(field.Field.Name.Name)
-		for i, item := range text {
-			if 1 == len(text) || !build.IsArray(field.Field.Type) {
-				if build.IsNil(field.Field.Type) {
-					where.Tab(1).Code("if nil != g." + fieldName + " {\n")
-					_ = b.printParam(where, item, field, fields, "", "\t\ts", "g")
-					where.Tab(1).Code("}\n")
-				} else {
-					_ = b.printParam(where, item, field, fields, "", "\ts", "g")
-				}
-			} else {
-				if build.IsNil(field.Field.Type) {
-					where.Tab(1).Code("if nil != g." + fieldName + " && " + strconv.Itoa(i) + " < len(g." + fieldName + ")")
-					array := field.Field.Type.(*ast.ArrayType)
-					if array.VType.Empty {
-						where.Code(" && nil != g." + fieldName + "[" + strconv.Itoa(i) + "]")
-					}
-					where.Code(" {\n")
-					_ = b.printParam(where, item, field, fields, "["+strconv.Itoa(i)+"]", "\t\ts", "g")
-					where.Tab(1).Code("}\n")
-				} else {
-					_ = b.printParam(where, item, field, fields, "["+strconv.Itoa(i)+"]", "\ts", "g")
-				}
+	guard := write
+	if write {
+		for _, field := range fields {
+			if !build.IsNil(field.Field.Type) && len(field.DB.Where) == 1 && isWriteCondition(field.DB.Where[0]) {
+				guard = false
+				break
 			}
 		}
 	}
-
-	if groupBy {
-		isFist := true
-		for _, field := range fields {
-			group := field.DB.Group
-			if 0 < len(group) {
-				if build.IsNil(field.Field.Type) {
-					where.Tab(1).Code("if nil != g." + build.StringToHumpName(field.Field.Name.Name) + " {\n").Tab(1)
+	if guard {
+		where.Import("errors")
+		where.Tab(1).Code("hasWhere := false\n")
+	}
+	for _, field := range fields {
+		text := field.DB.Where
+		name := "g." + build.StringToHumpName(field.Field.Name.Name)
+		for i, item := range text {
+			if strings.TrimSpace(item) == "" {
+				continue
+			}
+			condition, index := "", ""
+			if build.IsNil(field.Field.Type) {
+				condition = "nil != " + name
+			}
+			if len(text) > 1 && build.IsArray(field.Field.Type) {
+				index = "[" + strconv.Itoa(i) + "]"
+				if condition != "" {
+					condition += " && " + strconv.Itoa(i) + " < len(" + name + ")"
+				} else if write && i == 0 {
+					where.Import("errors")
+					where.Tab(1).Code("if len(" + name + ") < " + strconv.Itoa(len(text)) + " { return 0, 0, errors.New(\"incomplete WHERE range\") }\n")
 				}
-				if isFist {
-					where.Tab(1).Code("s.T(\"GROUP BY \")")
-				} else {
-					where.Tab(1).Code("s.T(\", \")")
+				if (condition != "" || write) && field.Field.Type.(*ast.ArrayType).VType.Empty {
+					if condition != "" {
+						condition += " && "
+					}
+					condition += "nil != " + name + index
 				}
-				_ = b.printParam(where, group, field, fields, "", "", "g")
-				if build.IsNil(field.Field.Type) {
-					where.Tab(1).Code("}\n")
-				}
-				isFist = false
+			}
+			if condition != "" {
+				where.Tab(1).Code("if " + condition + " {\n")
+			}
+			if write && index == "" && build.IsArray(field.Field.Type) && field.DB.Converter == "" {
+				where.Import("errors")
+				where.Tab(1).Code("if len(" + name + ") == 0 { return 0, 0, errors.New(\"empty WHERE list\") }\n")
+			}
+			_ = b.printParam(where, item, field, fields, index, "\ts", "g")
+			if guard && isWriteCondition(item) {
+				where.Tab(1).Code("hasWhere = true\n")
+			}
+			if condition != "" {
+				where.Tab(1).Code("}\n")
 			}
 		}
+	}
+	if guard {
+		where.Tab(1).Code("if !hasWhere { return 0, 0, errors.New(\"missing WHERE condition\") }\n")
+	}
+	return where
+}
+
+// printGroup 共用列表和计数的分组条件，可选字段为空时不产生分组。
+func (b *Builder) printGroup(dst *build.Writer, fields []*build.DBField) bool {
+	found := false
+	for _, field := range fields {
+		if field.DB.Group == "" {
+			continue
+		}
+		if !found {
+			dst.Tab(1).Code("var group db.Builder\n")
+			dst.Tab(1).Code("group.Del(\",\")\n")
+			found = true
+		}
+		if build.IsNil(field.Field.Type) {
+			dst.Tab(1).Code("if nil != g." + build.StringToHumpName(field.Field.Name.Name) + " {\n")
+		}
+		dst.Tab(1).Code("group.T(\",\")")
+		_ = b.printParam(dst, field.DB.Group, field, fields, "", "", "g")
+		if build.IsNil(field.Field.Type) {
+			dst.Tab(1).Code("}\n")
+		}
+	}
+	return found
+}
+
+func (b *Builder) getParamWhere(dst *build.Writer, fields []*build.DBField, page, orderBy, groupBy bool, dName string) *build.Writer {
+	where := b.getWhere(dst, fields, false)
+
+	if groupBy && b.printGroup(where, fields) {
+		where.Tab(1).Code("if !group.IsEmpty() {\n")
+		where.Tab(2).Code("s.T(\"GROUP BY \").Join(&group)\n")
+		where.Tab(1).Code("}\n")
 	}
 
 	if orderBy {
@@ -1065,7 +1116,7 @@ func (b *Builder) printCountData(dst *build.Writer, typ *ast.DataType, db *build
 
 	fName := build.StringToHumpName(fType.Name.Name)
 
-	w := b.getParamWhere(dst, wFields, false, false, true, "")
+	w := b.getWhere(dst, wFields, false)
 	dst.AddImports(w.GetImports())
 
 	dst.Code("func (g " + fName + ") DbCount(ctx context.Context) (int64, error) {\n")
@@ -1078,6 +1129,12 @@ func (b *Builder) printCountData(dst *build.Writer, typ *ast.DataType, db *build
 	}
 
 	dst.Tab(1).Code("s := db.NewBuilder()\n")
+	grouped := b.printGroup(dst, wFields)
+	if grouped {
+		dst.Tab(1).Code("if !group.IsEmpty() {\n")
+		dst.Tab(2).Code("s.T(\"SELECT COUNT(1) FROM (SELECT 1 FROM \")\n")
+		dst.Tab(1).Code("} else {\n")
+	}
 	dst.Tab(1).Code("s.T(\"SELECT COUNT(\")")
 
 	err := b.printCount(dst, count, wFields, "", "")
@@ -1086,12 +1143,20 @@ func (b *Builder) printCountData(dst *build.Writer, typ *ast.DataType, db *build
 	}
 
 	dst.Code(".T(\") FROM \")")
+	if grouped {
+		dst.Code("\n\t}\n\ts")
+	}
 	if join {
 		dst.Code(".Join(v.DbJoin(ctx)).T(\"WHERE\").Join(v.DbWhere())\n")
 	} else {
 		dst.Code(".T(schema).T(\".\").T(table).T(\" WHERE is_deleted = 0\")\n")
 	}
 	dst.Code(w.GetCode().String())
+	if grouped {
+		dst.Tab(1).Code("if !group.IsEmpty() {\n")
+		dst.Tab(2).Code("s.T(\"GROUP BY \").Join(&group).T(\") AS grouped\")\n")
+		dst.Tab(1).Code("}\n")
+	}
 
 	tab := 0
 	if nil != c && !join {
@@ -1159,13 +1224,12 @@ func (b *Builder) printCount(buf *build.Writer, count *ast.BasicLit, fields []*b
 	return nil
 }
 
-func (b *Builder) printDeleteData(dst *build.Writer, db *build.DB, wFields []*build.DBField, fType *ast.DataType, c bool) {
+func (b *Builder) printDeleteData(dst *build.Writer, db *build.DB, w *build.Writer, fType *ast.DataType, c bool) {
 	dst.Import("context")
 	dst.Import("github.com/wskfjtheqian/hbuf_golang/pkg/hsql", "db")
 
 	fName := build.StringToHumpName(fType.Name.Name)
 
-	w := b.getParamWhere(dst, wFields, false, false, false, "")
 	dst.AddImports(w.GetImports())
 
 	dst.Code("func (g " + fName + ") DbDel(ctx context.Context) (int64, int64, error) {\n")
@@ -1183,13 +1247,12 @@ func (b *Builder) printDeleteData(dst *build.Writer, db *build.DB, wFields []*bu
 	dst.Code("}\n\n")
 }
 
-func (b *Builder) printRemoveData(dst *build.Writer, db *build.DB, wFields []*build.DBField, fType *ast.DataType, c bool) {
+func (b *Builder) printRemoveData(dst *build.Writer, db *build.DB, w *build.Writer, fType *ast.DataType, c bool) {
 	dst.Import("context")
 	dst.Import("github.com/wskfjtheqian/hbuf_golang/pkg/hsql", "db")
 
 	fName := build.StringToHumpName(fType.Name.Name)
 
-	w := b.getParamWhere(dst, wFields, false, false, false, "")
 	dst.AddImports(w.GetImports())
 
 	dst.Code("func (g " + fName + ") DbRemove(ctx context.Context) (int64, int64, error) {\n")
@@ -1323,13 +1386,12 @@ func (b *Builder) printInsertBatchData(dst *build.Writer, typ *ast.DataType, db 
 	dst.Code("}\n\n")
 }
 
-func (b *Builder) printUpdateData(dst *build.Writer, typ *ast.DataType, key string, db *build.DB, wFields []*build.DBField, fields []*build.DBField, fType *ast.DataType, c *cache) {
+func (b *Builder) printUpdateData(dst *build.Writer, typ *ast.DataType, key string, db *build.DB, w *build.Writer, fields []*build.DBField, fType *ast.DataType, c *cache) {
 	dst.Import("context")
 	dst.Import("github.com/wskfjtheqian/hbuf_golang/pkg/hsql", "db")
 
 	fName := build.StringToHumpName(fType.Name.Name)
 	object := "g"
-	w := b.getParamWhere(dst, wFields, false, false, false, "")
 	dst.AddImports(w.GetImports())
 
 	dst.Code("func (g " + fName + ") DbUpdate(ctx context.Context")
@@ -1342,12 +1404,18 @@ func (b *Builder) printUpdateData(dst *build.Writer, typ *ast.DataType, key stri
 	dst.Tab(1).Code("s := db.NewBuilder()\n")
 	dst.Tab(1).Code("s.T(\"UPDATE \").T(schema).T(\".\").T(table).T(\" SET \").Del(\",\")\n")
 
-	set := b.printSet(typ, fields, typ == fType || key == "parent", SetWhereNil, object)
+	set, optional := b.printSet(typ, fields, typ == fType || key == "parent", SetWhereNil, object)
+	if optional {
+		dst.Tab(1).Code("isChange := false\n")
+	}
 	dst.AddImports(set.GetImports())
 	dst.Code(set.String())
 
 	dst.Tab(1).Code("s.T(\"WHERE 1 = 1 \")\n")
 	dst.Code(w.String())
+	if optional {
+		dst.Tab(1).Code("if !isChange { return 0, 0, nil }\n")
+	}
 	dst.Code("\n")
 	if nil != c {
 		dst.Tab(1).Code("return db.ClearCache(ctx, schema, table, s.Exec)\n")
@@ -1357,12 +1425,11 @@ func (b *Builder) printUpdateData(dst *build.Writer, typ *ast.DataType, key stri
 	dst.Code("}\n\n")
 }
 
-func (b *Builder) printSetData(dst *build.Writer, typ *ast.DataType, key string, db *build.DB, wFields []*build.DBField, fields []*build.DBField, fType *ast.DataType, c *cache) {
+func (b *Builder) printSetData(dst *build.Writer, typ *ast.DataType, key string, db *build.DB, w *build.Writer, fields []*build.DBField, fType *ast.DataType, c *cache) {
 	dst.Import("context")
 	dst.Import("github.com/wskfjtheqian/hbuf_golang/pkg/hsql", "db")
 
 	fName := build.StringToHumpName(fType.Name.Name)
-	w := b.getParamWhere(dst, wFields, false, false, false, "")
 	dst.AddImports(w.GetImports())
 
 	object := "g"
@@ -1376,7 +1443,7 @@ func (b *Builder) printSetData(dst *build.Writer, typ *ast.DataType, key string,
 	dst.Tab(1).Code("s := db.NewBuilder()\n")
 	dst.Tab(1).Code("s.T(\"UPDATE \").T(schema).T(\".\").T(table).T(\" SET \").Del(\",\")\n")
 
-	set := b.printSet(typ, fields, typ == fType || key == "parent", SetWhereNot, object)
+	set, _ := b.printSet(typ, fields, typ == fType || key == "parent", SetWhereNot, object)
 	dst.AddImports(set.GetImports())
 	dst.Code(set.String())
 
@@ -1391,12 +1458,11 @@ func (b *Builder) printSetData(dst *build.Writer, typ *ast.DataType, key string,
 	dst.Code("}\n\n")
 }
 
-func (b *Builder) printUpdateChange(dst *build.Writer, typ *ast.DataType, key string, db *build.DB, wFields []*build.DBField, fields []*build.DBField, fType *ast.DataType, c *cache) {
+func (b *Builder) printUpdateChange(dst *build.Writer, typ *ast.DataType, key string, db *build.DB, w *build.Writer, fields []*build.DBField, fType *ast.DataType, c *cache) {
 	dst.Import("context")
 	dst.Import("github.com/wskfjtheqian/hbuf_golang/pkg/hsql", "db")
 
 	uName := build.StringToHumpName(fType.Name.Name)
-	w := b.getParamWhere(dst, wFields, false, false, false, "")
 	dst.AddImports(w.GetImports())
 
 	object := "g"
@@ -1406,12 +1472,13 @@ func (b *Builder) printUpdateChange(dst *build.Writer, typ *ast.DataType, key st
 		dst.Code(", d *").Code(build.StringToHumpName(typ.Name.Name))
 	}
 	dst.Code(") (int64, int64, error) {\n")
+	dst.Tab(1).Code("if len(" + object + ".changeFields) == 0 { return 0, 0, nil }\n")
 	dst.Tab(1).Code("schema, table := db.SchemaTable(ctx, \"").Code(db.Name).Code("\")\n")
 	dst.Tab(1).Code("s := db.NewBuilder()\n")
 	dst.Tab(1).Code("s.T(\"UPDATE \").T(schema).T(\".\").T(table).T(\" SET \").Del(\",\")\n")
 
 	dst.Tab(1).Code("isChange := false\n")
-	set := b.printSet(typ, fields, typ == fType || key == "parent", SetWhereChange, object)
+	set, _ := b.printSet(typ, fields, typ == fType || key == "parent", SetWhereChange, object)
 	dst.AddImports(set.GetImports())
 	dst.Code(set.String())
 
@@ -1485,6 +1552,7 @@ func (b *Builder) printUpdateChanges(dst *build.Writer, typ *ast.DataType, val s
 	dst.Tab(1).Code("}\n")
 
 	dst.Tab(1).Code("for _, item := range list {\n")
+	dst.Tab(2).Code("if len(item.changeFields) == 0 { continue }\n")
 	dst.Tab(2).Code("isChange := false\n")
 	keyName := build.StringToHumpName(key.Field.Name.Name)
 	//allSet := typ == fType || key == "parent"
@@ -1510,6 +1578,10 @@ func (b *Builder) printUpdateChanges(dst *build.Writer, typ *ast.DataType, val s
 	}
 
 	dst.Tab(2).Code("if isChange {\n")
+	if build.IsNil(key.Field.Type) {
+		dst.Import("errors")
+		dst.Tab(3).Code("if item.").Code(keyName).Code(" == nil { return 0, 0, errors.New(\"missing primary key\") }\n")
+	}
 	dst.Tab(3).Code("ids = append(ids, &item.").Code(keyName).Code(")\n")
 	dst.Tab(2).Code("}\n")
 	dst.Tab(1).Code("}\n")
@@ -1524,12 +1596,12 @@ func (b *Builder) printUpdateChanges(dst *build.Writer, typ *ast.DataType, val s
 
 	dst.Tab(1).Code("for i := 0; i < int(").Code(lName).Code("FieldCount); i++ {\n")
 	dst.Tab(2).Code("if val, ok := builder[").Code(uName).Code("Field(i)]; ok && !val.IsEmpty() {\n")
-	dst.Tab(3).Code("s.T(\", \").T(").Code(uName).Code("Field(i).DbName()).T(\"= CASE id\").Join(val).T(\"ELSE\").T(").Code(uName).Code("Field(i).DbName()).T(\"END\")\n")
+	dst.Tab(3).Code("s.T(\", \").T(").Code(uName).Code("Field(i).DbName()).T(\"= CASE ").Code(primaryColumn(key)).Code("\").Join(val).T(\"ELSE\").T(").Code(uName).Code("Field(i).DbName()).T(\"END\")\n")
 	dst.Tab(2).Code("}\n")
 	dst.Tab(1).Code("}\n")
 
 	dst.Tab(1).Code("s.T(\"WHERE 1 = 1 \")\n")
-	dst.Tab(1).Code("s.T(\"AND id IN(\").L(\",\", ids...).T(\")\")\n")
+	dst.Tab(1).Code("s.T(\"AND ").Code(primaryColumn(key)).Code(" IN(\").L(\",\", ids...).T(\")\")\n")
 	if nil != c {
 		dst.Tab(1).Code("return db.ClearCache(ctx, schema, table, s.Exec)\n")
 	} else {
@@ -1546,10 +1618,20 @@ const (
 	SetWhereChange = 2
 )
 
-func (b *Builder) printSet(typ *ast.DataType, fields []*build.DBField, allSet bool, where SetWhere, object string) *build.Writer {
+func (b *Builder) printSet(typ *ast.DataType, fields []*build.DBField, allSet bool, where SetWhere, object string) (*build.Writer, bool) {
 	uName := build.StringToHumpName(typ.Name.Name)
 	dst := build.NewWriter()
+	optional := where == SetWhereNil
 	for _, field := range fields {
+		if !field.DB.Key && (allSet || field.DB.Set != "") && (!build.IsNil(field.Field.Type) || field.DB.Force) {
+			optional = false
+			break
+		}
+	}
+	for _, field := range fields {
+		if field.DB.Key {
+			continue
+		}
 		set := ""
 		if 0 < len(field.DB.Set) {
 			set = field.DB.Name + " = " + field.DB.Set
@@ -1574,6 +1656,9 @@ func (b *Builder) printSet(typ *ast.DataType, fields []*build.DBField, allSet bo
 			dst.Tab(1)
 		}
 
+		if optional {
+			dst.Tab(1).Code("isChange = true\n")
+		}
 		dst.Tab(1).Code("s.T(\",\")")
 		_ = b.printParam(dst, set, field, fields, "", "", object)
 
@@ -1581,8 +1666,7 @@ func (b *Builder) printSet(typ *ast.DataType, fields []*build.DBField, allSet bo
 			dst.Tab(1).Code("}\n")
 		}
 	}
-	return dst
-
+	return dst, optional
 }
 
 func (b *Builder) printGetData(dst *build.Writer, typ *ast.DataType, key string, db *build.DB, wFields []*build.DBField, fields []*build.DBField, fType *ast.DataType, c *cache) {

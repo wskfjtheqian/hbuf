@@ -21,9 +21,10 @@ package 语言 = "包名"
 |    get    | 生成获得但单条数据函数 |                     |                   |
 |   list    |  生成列表列表函数   |                     |                   |
 |    map    |   生成集合函数    |                     |                   |
-|   count   |   生成统计函数    |                     |   count="true"    |
+|   count   | 有分组时统计分组数，无分组时保留原计数表达式 |                     |   count="true"    |
 |   table   |    关联表结构    |                     |                   |
 |    rm     |  生成永久删除函数   |                     |     rm="true"     |
+| allowAll  | 允许无条件写入 | 仅限明确需要全表操作的请求，实体写入仍须提供主键 | allowAll="true" |
 |   where   |     条件      |                     |                   |
 |  offset   |     偏移量     |                     |                   |
 |   limit   |     数量      |                     |                   |

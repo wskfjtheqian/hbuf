@@ -1,0 +1,38 @@
+0 verbose cli /home/llc/.cache/JetBrains/IntelliJIdea2026.2/acp-agents/.runtimes/air/node/24.22.1/bin/node /home/llc/.cache/JetBrains/IntelliJIdea2026.2/acp-agents/.runtimes/air/node/24.22.1/lib/node_modules/npm/bin/npm-cli.js
+1 info using npm@11.19.1
+2 info using node@v24.22.1
+3 silly config load:file:/home/llc/.cache/JetBrains/IntelliJIdea2026.2/acp-agents/.runtimes/air/node/24.22.1/lib/node_modules/npm/npmrc
+4 silly config load:file:/home/dev/2.hbuf/hbuf/.npmrc
+5 silly config load:file:/home/llc/.npmrc
+6 silly config load:file:/home/llc/.cache/JetBrains/IntelliJIdea2026.2/acp-agents/.runtimes/air/node/24.22.1/etc/npmrc
+7 verbose title npm exec chrome-devtools-mcp@latest --headless --isolated --no-usage-statistics --no-performance-crux --filesystem-root=tmp/cache/chrome-devtools-mcp
+8 verbose argv "exec" "--yes" "--" "chrome-devtools-mcp@latest" "--headless" "--isolated" "--no-usage-statistics" "--no-performance-crux" "--filesystem-root=tmp/cache/chrome-devtools-mcp"
+9 verbose logfile logs-max:10 dir:/home/dev/2.hbuf/hbuf/tmp/cache/chrome-devtools-mcp/npm/_logs/2026-12-30T07_01_33_538Z-
+10 verbose logfile /home/dev/2.hbuf/hbuf/tmp/cache/chrome-devtools-mcp/npm/_logs/2026-12-30T07_01_33_538Z-debug-0.log
+11 silly logfile done cleaning log files
+12 silly packumentCache heap:4496293888 maxSize:1124073472 maxEntrySize:562036736
+13 http fetch GET 200 https://registry.npmjs.org/chrome-devtools-mcp 816ms (cache miss)
+14 silly packumentCache heap:4496293888 maxSize:1124073472 maxEntrySize:562036736
+15 http fetch GET 200 https://registry.npmjs.org/npm 862ms
+16 silly packumentCache heap:4496293888 maxSize:1124073472 maxEntrySize:562036736
+17 silly idealTree buildDeps
+18 silly fetch manifest chrome-devtools-mcp@1.17.0
+19 silly packumentCache full:https://registry.npmjs.org/chrome-devtools-mcp cache-miss
+20 http fetch GET 200 https://registry.npmjs.org/chrome-devtools-mcp 282ms (cache miss)
+21 silly packumentCache full:https://registry.npmjs.org/chrome-devtools-mcp set size:undefined disposed:false
+22 silly fetch manifest @blackwell-systems/gcf@^2.2.2
+23 silly packumentCache full:https://registry.npmjs.org/@blackwell-systems%2fgcf cache-miss
+24 http fetch GET 200 https://registry.npmjs.org/@blackwell-systems%2fgcf 379ms (cache miss)
+25 silly packumentCache full:https://registry.npmjs.org/@blackwell-systems%2fgcf set size:undefined disposed:false
+26 silly fetch manifest @toon-format/toon@^4.1.0
+27 silly packumentCache full:https://registry.npmjs.org/@toon-format%2ftoon cache-miss
+28 http fetch GET 200 https://registry.npmjs.org/@toon-format%2ftoon 269ms (cache miss)
+29 silly packumentCache full:https://registry.npmjs.org/@toon-format%2ftoon set size:undefined disposed:false
+30 silly placeDep ROOT chrome-devtools-mcp@1.17.0 OK for:  want: 1.17.0
+31 silly reify moves {}
+32 silly audit bulk request { 'chrome-devtools-mcp': [ '1.17.0' ] }
+33 http cache chrome-devtools-mcp@https://registry.npmjs.org/chrome-devtools-mcp/-/chrome-devtools-mcp-1.17.0.tgz 0ms (cache hit)
+34 silly tarball no local data for chrome-devtools-mcp@https://registry.npmjs.org/chrome-devtools-mcp/-/chrome-devtools-mcp-1.17.0.tgz. Extracting by manifest.
+35 http fetch POST 200 https://registry.npmjs.org/-/npm/v1/security/advisories/bulk 358ms
+36 silly audit report {}
+37 http fetch GET 200 https://registry.npmjs.org/chrome-devtools-mcp/-/chrome-devtools-mcp-1.17.0.tgz 1018ms (cache miss)

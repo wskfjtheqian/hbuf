@@ -9,6 +9,7 @@ type DB struct {
 	Name      string
 	Key       bool
 	Force     bool
+	AllowAll  bool
 	typ       string
 	Insert    string
 	Inserts   string
@@ -101,6 +102,8 @@ func GetDB(n string, tag []*ast.Tag) *DB {
 				db.Set = item.Values[0].Value[1 : len(item.Values[0].Value)-1]
 			} else if "count" == item.Name.Name {
 				db.Count = item.Values[0]
+			} else if "allowAll" == item.Name.Name {
+				db.AllowAll = strings.EqualFold(item.Values[0].Value, `"true"`)
 			} else if "force" == item.Name.Name {
 				db.Force = "true" == strings.ToLower(item.Values[0].Value[1:len(item.Values[0].Value)-1])
 			} else if "rm" == item.Name.Name {

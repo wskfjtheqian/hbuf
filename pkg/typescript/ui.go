@@ -8,20 +8,20 @@ import (
 )
 
 // 创建表单代码
-func (b *Builder) printFormCode(dst *build.Writer, expr ast.Expr) {
+func (b *Builder) printFormCode(dst *build.Writer, expr ast.Expr) error {
 
 	switch expr.(type) {
 	case *ast.DataType:
 		dst.Import("vue", "defineComponent", "type PropType")
 		typ := expr.(*ast.DataType)
-		b.printDataUi(dst, typ)
+		return b.printDataUi(dst, typ)
 	case *ast.ServerType:
 
 	case *ast.EnumType:
 		typ := expr.(*ast.EnumType)
 		b.printEnumUi(dst, typ)
 	}
-
+	return nil
 }
 
 func (b *Builder) printEnumUi(dst *build.Writer, typ *ast.EnumType) {
@@ -219,7 +219,9 @@ func (b *Builder) printDataUi(dst *build.Writer, typ *ast.DataType) error {
 	}
 
 	if len(u.form) > 0 && u.form[0] == "true" {
-		b.printForm(dst, typ, u)
+		if err := b.printForm(dst, typ, u); err != nil {
+			return err
+		}
 	}
 	if len(u.table) > 0 && u.table[0] == "true" {
 		if u.width == 0 {
@@ -563,7 +565,17 @@ func (b *Builder) printTableString(dst *build.Writer, name string, expr ast.Expr
 	}
 }
 
-func (b *Builder) printForm(dst *build.Writer, typ *ast.DataType, u *ui) {
+func (u *ui) hasFormAttr(name string) bool {
+	name = strings.ToLower(strings.TrimSpace(name))
+	for _, attr := range u.formAttr {
+		if strings.EqualFold(name, attr) || strings.HasPrefix(attr, name+"=") || strings.HasPrefix(attr, name+" ") {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *Builder) printForm(dst *build.Writer, typ *ast.DataType, u *ui) error {
 	name := build.StringToHumpName(typ.Name.Name)
 	lang := dst.GetLang(name)
 
@@ -582,6 +594,36 @@ func (b *Builder) printForm(dst *build.Writer, typ *ast.DataType, u *ui) {
 	dst.Import("element-plus", "useLocale")
 	dst.Tab(2).Code("const _locale = useLocale()\n")
 	dst.Tab(2).Code("const prop = props.prop ?? \"\"\n")
+
+	// 被引用字段变化时重新校验依赖它的输入框，避免留下过期的提示。
+	crossFields := make(map[*ast.Field]bool)
+	err := build.EnumField(typ, func(field *ast.Field, owner *ast.DataType) error {
+		if form := b.getUI(field.Tags); form == nil || len(form.form) == 0 || form.hasFormAttr("rules") {
+			return nil
+		}
+		verify, err := build.GetFieldVerify(owner, field, dst.File, b.GetDataType)
+		if err != nil || verify == nil || len(verify.Refs) == 0 {
+			return err
+		}
+		if len(crossFields) == 0 {
+			dst.Import("element-plus", "useFormItem")
+			dst.Import("vue", "watch")
+			dst.Tab(2).Code("const { form } = useFormItem()\n")
+		}
+		crossFields[field] = true
+		name := build.StringToFirstLower(field.Name.Name)
+		var sources []string
+		for _, ref := range verify.Refs {
+			sources = append(sources, "() => props.model?."+build.StringToFirstLower(ref.Name.Name))
+		}
+		dst.Tab(2).Code("watch([").Code(strings.Join(sources, ", ")).Code("], () => {\n")
+		dst.Tab(3).Code("if (props.model?.").Code(name).Code(" != null) form?.validateField('").Code(name).Code("').catch(() => false)\n")
+		dst.Tab(2).Code("}, { flush: 'post' })\n")
+		return nil
+	})
+	if err != nil {
+		return build.ErrorToFileError(err, b.fSet)
+	}
 	dst.Tab(2).Code("return (ctx: Record<string, any>) => {\n")
 	dst.Tab(3).Code("const model = ctx.model! as ")
 	b.printType(dst, typ.Name, false, false, false)
@@ -590,7 +632,7 @@ func (b *Builder) printForm(dst *build.Writer, typ *ast.DataType, u *ui) {
 	langName := build.StringToFirstLower(name)
 
 	disabled := make([]string, 0)
-	err := build.EnumField(typ, func(field *ast.Field, data *ast.DataType) error {
+	err = build.EnumField(typ, func(field *ast.Field, data *ast.DataType) error {
 		form := b.getUI(field.Tags)
 		if nil == form || 0 == len(form.form) {
 			return nil
@@ -626,11 +668,8 @@ func (b *Builder) printForm(dst *build.Writer, typ *ast.DataType, u *ui) {
 		dst.Tab(4).Code("\"").Code(fieldName).Code("\": () =>(\n")
 
 		isCord := func(dst *build.Writer, tab int, name string, fu func(dst *build.Writer, name string)) {
-			name1 := strings.Trim(strings.ToLower(name), " ")
-			for _, attr := range form.formAttr {
-				if name1 == strings.ToLower(attr) || strings.HasPrefix(attr, name1+"=") || strings.HasPrefix(attr, name1+" ") {
-					return
-				}
+			if form.hasFormAttr(name) {
+				return
 			}
 			dst.Tab(tab).Code(name)
 			if fu != nil {
@@ -660,7 +699,12 @@ func (b *Builder) printForm(dst *build.Writer, typ *ast.DataType, u *ui) {
 				isCord(dst, 0, " rules", func(dst *build.Writer, _ string) {
 					b.getPackage(dst, typ.Name, "verify", false, false, "verify", "_"+build.StringToHumpName(field.Name.Name))
 					dst.Code("={[{validator: verify").Code(name).Code("_").Code(build.StringToHumpName(field.Name.Name))
-					dst.Code("(_locale, model.").Code(fieldName).Code("), trigger: 'blur'}]}")
+					dst.Code("(_locale, model.").Code(fieldName)
+					if crossFields[field] {
+						dst.Code(", model), trigger: ['blur', 'change']}]}")
+					} else {
+						dst.Code("), trigger: 'blur'}]}")
+					}
 				})
 			}
 			dst.Code(">\n")
@@ -1262,7 +1306,7 @@ func (b *Builder) printForm(dst *build.Writer, typ *ast.DataType, u *ui) {
 		return nil
 	})
 	if err != nil {
-		return
+		return err
 	}
 
 	dst.Tab(3).Code("}\n")
@@ -1290,6 +1334,7 @@ func (b *Builder) printForm(dst *build.Writer, typ *ast.DataType, u *ui) {
 	dst.Tab(2).Code("};\n")
 	dst.Tab(1).Code("}\n")
 	dst.Code("});\n\n")
+	return nil
 }
 
 func (b *Builder) printMenuItem(dst *build.Writer, expr ast.Expr, empty bool, option string) {

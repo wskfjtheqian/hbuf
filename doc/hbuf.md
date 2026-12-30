@@ -114,3 +114,31 @@ marshal  序列化注解
 out  出参注解
 in  入参注解
 
+##### 跨字段校验（Go、TypeScript）
+
+在 `format:val` 中用 `$字段名` 引用同一结构或父结构中的其他字段。下面的规则要求下限为正数且不超过上限。
+
+```hbuf
+enum RangeError {
+    [format:val="> 0", "<= $max_code"]
+    invalidRange = 1
+}
+
+[verify:]
+[ui:form="true"]
+data Limits {
+    [ui:form="text"]
+    [verify:format="RangeError.invalidRange"]
+    int32 min_code = 1
+
+    [ui:form="text"]
+    int32 max_code = 2
+}
+```
+
+两端的基础类型必须相同，可空标记可以不同。数值、字符串和日期支持 `==`、`!=`、`>`、`>=`、`<`、`<=`，布尔值仅支持 `==` 和 `!=`。引用字段为 `null` 时跳过该项比较。不能引用自身，也不能在 `len` 中引用字段。正则表达式中的 `$` 保留原义。
+
+未传变更字段或列表为空时执行全量校验。部分更新使用 IDL 原始字段名，只有两端都在列表中时才比较。只提交 `min_code` 时仍校验 `> 0`。
+
+- Go 调用 `req.Verify(ctx, "min_code", "max_code")`。
+- TypeScript 调用 `verifyLimits_MinCode(locale, model.minCode, model, fields)` 创建校验器，`fields` 可省略。生成的 Element Plus 表单会在 `maxCode` 变化时重新校验已填写的 `minCode`。

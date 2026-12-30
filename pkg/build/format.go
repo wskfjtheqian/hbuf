@@ -8,7 +8,6 @@ import (
 // 操作符
 type Operator int
 
-// ，， ，， ，，，
 const (
 	OperatorGt       Operator = 1 + iota //大于 >
 	OperatorLt                           // 小于 <
@@ -27,6 +26,14 @@ type Expr struct {
 
 	//值
 	Val string
+
+	// 同一结构中的比较字段
+	Ref *ast.Field
+}
+
+// 正则中的 $ 仍是正则语法。
+func (e Expr) isFieldRef() bool {
+	return e.Op != OperatorMatch && e.Op != OperatorNotMatch && strings.HasPrefix(strings.TrimSpace(e.Val), "$")
 }
 
 type Format struct {
@@ -36,77 +43,72 @@ type Format struct {
 }
 
 func GetFormat(tags []*ast.Tag) *Format {
-	val, ok := GetTag(tags, "format")
-	if !ok {
-		return nil
-	}
-	f := &Format{
-		Null: false,
-	}
-	var err error
-	if nil != val.KV {
-		for _, item := range val.KV {
-			if "null" == item.Name.Name {
-				f.Null = "true" == item.Values[0].Value[1:len(item.Values[0].Value)-1]
-			} else if "val" == item.Name.Name {
-				f.Val, err = parseExpr(item.Values)
-				if err != nil {
-					return f
-				}
-			} else if "len" == item.Name.Name {
-				f.Len, err = parseExpr(item.Values)
-				if err != nil {
-					return f
-				}
-			}
-		}
-	}
+	f, _ := parseFormat(tags)
 	return f
 }
 
-// 解析Expr
-func parseExpr(values []*ast.BasicLit) ([]Expr, error) {
-	val := make([]Expr, 0)
-	for _, value := range values {
-		v, err := parseExprItem(value.Value[1 : len(value.Value)-1])
-		if err != nil {
-			return nil, err
-		}
-		if v.Op > 0 {
-			val = append(val, v)
+func parseFormat(tags []*ast.Tag) (*Format, error) {
+	val, ok := GetTag(tags, "format")
+	if !ok {
+		return nil, nil
+	}
+	f := &Format{}
+	for _, item := range val.KV {
+		switch item.Name.Name {
+		case "null":
+			value := item.Values[0].Value
+			f.Null = value[1:len(value)-1] == "true"
+		case "val", "len":
+			exprs, err := parseExpr(item.Values)
+			if err != nil {
+				return f, err
+			}
+			if item.Name.Name == "val" {
+				f.Val = exprs
+			} else {
+				f.Len = exprs
+			}
 		}
 	}
-	return val, nil
+	return f, nil
 }
 
-func parseExprItem(value string) (Expr, error) {
-	var e Expr
-	if strings.HasPrefix(value, "> ") {
-		e.Op = OperatorGt
-		e.Val = value[2:]
-	} else if strings.HasPrefix(value, "< ") {
-		e.Op = OperatorLt
-		e.Val = value[2:]
-	} else if strings.HasPrefix(value, "== ") {
-		e.Op = OperatorEq
-		e.Val = value[3:]
-	} else if strings.HasPrefix(value, ">= ") {
-		e.Op = OperatorGte
-		e.Val = value[3:]
-	} else if strings.HasPrefix(value, "<= ") {
-		e.Op = OperatorLte
-		e.Val = value[3:]
-	} else if strings.HasPrefix(value, "!= ") {
-		e.Op = OperatorNeq
-		e.Val = value[3:]
-	} else if strings.HasPrefix(value, "=~ ") {
-		e.Op = OperatorMatch
-		e.Val = value[3:]
-	} else if strings.HasPrefix(value, "!~ ") {
-		e.Op = OperatorNotMatch
-		e.Val = value[3:]
-	} else {
-		return e, nil
+func parseExpr(values []*ast.BasicLit) ([]Expr, error) {
+	var exprs []Expr
+	for _, value := range values {
+		raw := strings.TrimLeft(value.Value[1:len(value.Value)-1], " \t")
+		expr := parseExprItem(raw)
+		// 引用必须是比较运算符右侧的单个字段，不能嵌入计算表达式。
+		if expr.Op != OperatorMatch && expr.Op != OperatorNotMatch && strings.Contains(raw, "$") &&
+			(!expr.isFieldRef() && !strings.HasPrefix(strings.TrimSpace(expr.Val), `\"`)) {
+			return nil, NewError(value.Pos(), "Invalid field reference: "+raw)
+		}
+		if expr.Op != 0 {
+			exprs = append(exprs, expr)
+		}
 	}
-	return e, nil
+	return exprs, nil
+}
+
+func parseExprItem(value string) Expr {
+	for _, op := range []struct {
+		prefix string
+		kind   Operator
+	}{
+		{">=", OperatorGte}, {"<=", OperatorLte}, {"==", OperatorEq}, {"!=", OperatorNeq},
+		{">", OperatorGt}, {"<", OperatorLt}, {"=~", OperatorMatch}, {"!~", OperatorNotMatch},
+	} {
+		rest, ok := strings.CutPrefix(value, op.prefix)
+		if !ok {
+			continue
+		}
+		// 正则保留分隔符之后的空白。字段引用也可紧跟运算符。
+		if strings.HasPrefix(rest, " ") || strings.HasPrefix(rest, "\t") {
+			return Expr{Op: op.kind, Val: rest[1:]}
+		}
+		if strings.HasPrefix(rest, "$") {
+			return Expr{Op: op.kind, Val: rest}
+		}
+	}
+	return Expr{}
 }

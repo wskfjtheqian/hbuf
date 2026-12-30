@@ -245,7 +245,9 @@ func (b *Builder) printTypeSpec(dst *DartWriter, expr ast.Expr) error {
 		}
 
 		if len(b.outMap) == 0 || b.outMap["U"] {
-			b.printFormCode(dst.ui, expr)
+			if err := b.printFormCode(dst.ui, expr); err != nil {
+				return err
+			}
 		}
 
 		if len(b.outMap) == 0 || b.outMap["V"] {

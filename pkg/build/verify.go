@@ -2,18 +2,21 @@ package build
 
 import (
 	"hbuf/pkg/ast"
+	"slices"
 	"strings"
 )
 
 type VerifyEnum struct {
-	Name string
-	Enum *ast.EnumType
-	Item *ast.EnumItem
+	Name   string
+	Enum   *ast.EnumType
+	Item   *ast.EnumItem
+	Format *Format
 }
 
 type Verify struct {
 	format []*VerifyEnum
 	fields string
+	Refs   []*ast.Field
 }
 
 func (v *Verify) GetFormat() []*VerifyEnum {
@@ -21,6 +24,73 @@ func (v *Verify) GetFormat() []*VerifyEnum {
 }
 func (v *Verify) GetFields() string {
 	return v.fields
+}
+
+// GetFieldVerify 解析当前字段的规则，并收集表单需要监听的引用字段。
+func GetFieldVerify(data *ast.DataType, field *ast.Field, file *ast.File, getType func(*ast.File, string) *ast.Object) (*Verify, error) {
+	// 继承字段使用声明文件的 import 解析枚举。
+	if data.Name != nil && data.Name.Obj != nil {
+		if declared, ok := data.Name.Obj.Data.(*ast.File); ok {
+			file = declared
+		}
+	}
+	v, err := GetVerify(field.Tags, file, getType)
+	if err != nil || v == nil {
+		return v, err
+	}
+	for _, item := range v.format {
+		item.Format, err = parseFormat(item.Item.Tags)
+		if err != nil {
+			return nil, err
+		}
+		if item.Format == nil {
+			continue
+		}
+		for _, expr := range item.Format.Len {
+			if expr.isFieldRef() {
+				return nil, NewError(field.Name.Pos(), "Field references require format:val: "+expr.Val)
+			}
+		}
+		for i, expr := range item.Format.Val {
+			if !expr.isFieldRef() {
+				continue
+			}
+			ref, err := resolveFieldRef(data, field, expr)
+			if err != nil {
+				return nil, err
+			}
+			item.Format.Val[i].Ref = ref
+			if !slices.Contains(v.Refs, ref) {
+				v.Refs = append(v.Refs, ref)
+			}
+		}
+	}
+	return v, nil
+}
+
+// resolveFieldRef 仅允许引用本结构及其父结构中类型兼容的其他字段。
+func resolveFieldRef(data *ast.DataType, field *ast.Field, expr Expr) (*ast.Field, error) {
+	name := strings.TrimSpace(expr.Val)[1:]
+	if name == field.Name.Name {
+		return nil, NewError(field.Name.Pos(), "Cannot compare field with itself: "+name)
+	}
+	var ref *ast.Field
+	EnumField(data, func(peer *ast.Field, _ *ast.DataType) error {
+		if peer.Name.Name == name {
+			ref = peer
+		}
+		return nil
+	})
+	if ref == nil {
+		return nil, NewError(field.Name.Pos(), "Unknown comparison field: "+expr.Val)
+	}
+	typ := GetBaseType(field.Type)
+	comparable := IsNumber(field.Type) || typ == String || typ == Date ||
+		typ == Bool && (expr.Op == OperatorEq || expr.Op == OperatorNeq)
+	if !comparable || typ != GetBaseType(ref.Type) {
+		return nil, NewError(field.Name.Pos(), "Incompatible comparison fields: "+field.Name.Name+" and "+name)
+	}
+	return ref, nil
 }
 
 func GetVerify(tags []*ast.Tag, file *ast.File, getType func(file *ast.File, name string) *ast.Object) (*Verify, error) {
@@ -40,7 +110,7 @@ func GetVerify(tags []*ast.Tag, file *ast.File, getType func(file *ast.File, nam
 					return nil, NewError(i.Pos()+1, "Not set format")
 				}
 				temp := strings.Split(format, ".")
-				if 0 == len(temp) {
+				if len(temp) != 2 || temp[0] == "" || temp[1] == "" {
 					return nil, NewError(i.Pos()+1, "Not find enum field:"+format)
 				}
 
